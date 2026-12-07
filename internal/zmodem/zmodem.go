@@ -198,6 +198,53 @@ type Frame struct {
 	Kind byte
 }
 
+// Bare reports whether the frame carries no argument that means anything.
+//
+// lrzsz's `sz` announces itself with a ZRQINIT whose four argument bytes are all
+// zero, and a peer that has nothing to say sends the same frame with none. Only
+// the reading side has to tell them apart from an `rz` that answers with a
+// ZRQINIT of its own, which carries a version and flags, so what it asks is
+// "is there a non-zero argument", not "is the argument list empty".
+func (f *Frame) Bare() bool {
+	for _, a := range f.Args {
+		if a != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// cancelRun is how many CAN characters in a row ZMODEM takes as a cancel.
+// lrzsz writes ten of them, and ten backspaces, when it gives up; five is the
+// point past which nothing else can be meant, because a ZDLE that starts an
+// escape is always followed by a byte that is not one.
+const cancelRun = 5
+
+// dropCancel consumes a run of CAN characters and reports whether it found
+// one. A peer waiting for a header it will never get is the "sz got stuck"
+// bug: the protocol's own answer is these characters, and a parser that drops
+// them as line noise leaves the peer waiting.
+func (r *Reader) dropCancel() bool {
+	if !r.fill(cancelRun) {
+		return false
+	}
+	n := 0
+	for n < len(r.buf) && r.buf[n] == ZDLE { // CAN and ZDLE are one byte
+		n++
+	}
+	if n < cancelRun {
+		return false
+	}
+	r.consume(n)
+	// The backspaces lrzsz adds, when they arrived with the CANs. Read from the
+	// buffer only: filling here blocks on a stream that has nothing more to say,
+	// and a cancel is not a reason to wait for the next byte.
+	for len(r.buf) > 0 && r.buf[0] == 0x08 {
+		r.consume(1)
+	}
+	return true
+}
+
 // Next returns the next frame, skipping line noise. A binary frame's payload
 // is read whole, so a ZDATA frame arrives complete. Only a stream that runs
 // out with no frame in hand reports an error.
@@ -206,6 +253,11 @@ func (r *Reader) Next() (*Frame, error) {
 		f, err := r.tryFrame()
 		if errors.Is(err, errNotFrame) {
 			continue
+		}
+		if errors.Is(err, ErrCanceled) {
+			// A cancel said so; the stream ending on the same read is not a
+			// better answer than that.
+			return nil, ErrCanceled
 		}
 		if err != nil && r.err != nil {
 			return nil, r.err
@@ -217,6 +269,9 @@ func (r *Reader) Next() (*Frame, error) {
 // tryFrame parses one frame from the front of the stream. Line noise is
 // dropped one byte at a time until a frame start is in sight.
 func (r *Reader) tryFrame() (*Frame, error) {
+	if r.dropCancel() {
+		return nil, ErrCanceled
+	}
 	// Hunt for the PAD that starts a frame, dropping the bytes before it.
 	pos := -1
 	for {

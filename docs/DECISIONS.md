@@ -687,6 +687,30 @@ the state it fixes.
 and pins the absence of the clear sequences; `TestResetTerminalIsACommandWithAKey`
 keeps the command in the View menu.
 
+### sz asked for files it was about to send (2026-12-07)
+
+Reported: `sz file` opened a file-open dialog instead of a folder dialog, and
+cancelling it left sz stuck with "**B00000000000000" on the screen.
+
+Both come from the same two mistakes, and neither could be seen without the real
+lrzsz. Injecting the opening frames from a pty running lrzsz 0.12.20 shows `sz`
+printing "rz" and then announcing with a ZRQINIT whose four argument bytes are
+zero — and the direction was decided by `len(f.Args) > 0`, which read that as
+"an rz is waiting" and opened the upload picker. What the code has to ask is
+whether any argument is non-zero (lrzsz's `rz` answers with a ZRINIT whose flags
+are), so `Frame.Bare` now says that, and both captured frames are a test.
+
+The cancel was ZABORT and ZFIN, the frames a receiver would send a sender that
+had started. Against `sz` still waiting for a receiver they do nothing: it
+re-sent ZRQINIT once a second for as long as the pty was watched. What stops it
+is what lrzsz itself writes when it gives up — ten CAN characters and ten
+backspaces — which is what `Cancel` returns now. Measured, not assumed: the pty
+exits within a millisecond of receiving them, and never with the headers.
+
+While reading them back, the parser's own cancel handling had to stop filling:
+eating the backspaces with a blocking read left the cancel unread until the next
+byte arrived, which is the same stuck peer from the other side.
+
 ### PageUp scrolls the history, and still reaches the program (2026-12-07)
 
 Reported with the reconnect: after it, the history could not be scrolled to. The

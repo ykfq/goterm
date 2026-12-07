@@ -447,10 +447,15 @@ func (p *lrzszPeer) feed(chunk []byte) bool {
 		return false
 	}
 	if time.Now().Before(p.quietAt()) {
-		// The bytes belong to a transfer the user just canceled: on screen,
-		// not into a new session.
+		// A transfer the user just canceled: what the peer still sends is
+		// protocol, not text. Printed, its hex header is the
+		// "**B00000000000000" line that appeared after cancelling sz. Keep the
+		// text in front of the frame — the shell's own message about the dead
+		// sz, or the prompt — drop the frame, and stay quiet while the peer
+		// keeps retrying.
 		p.mu.Lock()
-		p.relay = append(p.relay, joined...)
+		p.relay = append(p.relay, joined[:at]...)
+		p.quiet = time.Now().Add(cancelQuiet)
 		p.signal()
 		p.mu.Unlock()
 		return false
@@ -508,7 +513,9 @@ func (p *lrzszPeer) accept(start []byte) bool {
 	p.stream = &bufferedStream{head: head, rest: p.stream}
 	switch f.Type {
 	case zmodem.ZRQINIT:
-		return len(f.Args) > 0
+		// A bare announce — all-zero arguments included, which is the frame
+		// lrzsz's sz sends — is the remote asking to send us a file.
+		return !f.Bare()
 	case zmodem.ZRINIT:
 		// The remote already answered as a receiver: it is an `rz`.
 		return true
@@ -589,6 +596,11 @@ func (p *lrzszPeer) receive() error {
 
 var errNoChooser = errors.New("no file dialog available")
 
+// cancelQuiet is how long after a cancel the peer's frames are still dropped
+// rather than shown: a canceled sz answers with a ZRQINIT per second until the
+// CAN characters reach it.
+const cancelQuiet = 2 * time.Second
+
 // abort ends a transfer the user walked away from, and says so on the wire.
 //
 // Both dialogs can be dismissed — no folder for a download, no files for an
@@ -599,7 +611,7 @@ var errNoChooser = errors.New("no file dialog available")
 func (p *lrzszPeer) abort() {
 	p.println("\x1b[36mlrzsz\x1b[0m canceled")
 	p.mu.Lock()
-	p.quiet = time.Now().Add(2 * time.Second)
+	p.quiet = time.Now().Add(cancelQuiet)
 	p.mu.Unlock()
 	_, _ = sessionIn{p.c.sess}.Write(zmodem.Cancel())
 }

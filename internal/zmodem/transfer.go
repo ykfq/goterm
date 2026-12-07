@@ -182,7 +182,14 @@ func (s *Sender) waitFor(r *Reader, timeout time.Duration, want ...byte) error {
 // finishes, and Enter is a line ending in a stream that reads no lines. Its
 // shell waits behind it, and nothing but closing the tab stops that.
 func Cancel() []byte {
-	return append(hexHeader(ZABORT, nil), hexHeader(ZFIN, nil)...)
+	out := make([]byte, 0, 20)
+	for i := 0; i < 10; i++ {
+		out = append(out, 0x18) // CAN, the same byte ZDLE is
+	}
+	for i := 0; i < 10; i++ {
+		out = append(out, 0x08) // backspaces, as lrzsz cancels
+	}
+	return out
 }
 
 // Receiver drives the peer that runs `rz`: it announces ZRINIT, accepts files

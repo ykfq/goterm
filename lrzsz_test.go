@@ -190,7 +190,12 @@ func TestLrzszCancelReleasesTheRemote(t *testing.T) {
 	}
 
 	// The prompt is the proof that matters: the remote's sz exited instead of
-	// waiting, so the shell behind it takes commands again.
+	// waiting, so the shell behind it takes commands again. Wait for the exit
+	// before typing at it — a key typed while sz still owns the tty is read as
+	// protocol, which is exactly the bug this test is about.
+	if !waitFor(t, 20*time.Second, func() bool { return strings.Contains(plain(), "sz done") }) {
+		t.Fatalf("the remote's sz never left the protocol after the cancel: screen=%q", plain())
+	}
 	if _, err := conn.Write([]byte("ping\r")); err != nil {
 		t.Fatal(err)
 	}
@@ -212,23 +217,58 @@ func waitFor(t *testing.T, wait time.Duration, cond func() bool) bool {
 	return cond()
 }
 
-// TestZmodemCancelIsAbortThenFin reads the cancel sequence back with the same
-// parser a peer uses, so what is asserted is the protocol, not the bytes: the
-// remote's lrzsz has to see a transfer that is off followed by a session that
-// is closed.
-func TestZmodemCancelIsAbortThenFin(t *testing.T) {
-	r := zmodem.NewReader(bytes.NewReader(zmodem.Cancel()))
-	first, err := r.Next()
-	if err != nil {
-		t.Fatalf("first cancel header: %v", err)
+// TestZmodemCancelIsTheCharactersLRZSZHears: the cancel is ten CAN characters
+// and ten backspaces, which is what lrzsz itself writes when it gives up.
+//
+// ZABORT and ZFIN were the obvious choice, and against a real `sz` still waiting
+// for a receiver they did nothing: measured with lrzsz 0.12.20 it re-sent its
+// ZRQINIT every second and never read them as an abort. The CAN characters stop
+// it at once, and the parser here reads them back the same way.
+func TestZmodemCancelIsTheCharactersLRZSZHears(t *testing.T) {
+	cancel := zmodem.Cancel()
+	if len(cancel) < 10 {
+		t.Fatalf("cancel is %d bytes: %q", len(cancel), cancel)
 	}
-	second, err := r.Next()
-	if err != nil {
-		t.Fatalf("second cancel header: %v", err)
+	for i := 0; i < 10; i++ {
+		if cancel[i] != 0x18 {
+			t.Fatalf("cancel byte %d is %#x, want CAN (0x18): %q", i, cancel[i], cancel)
+		}
 	}
-	if first.Type != zmodem.ZABORT || second.Type != zmodem.ZFIN {
-		t.Fatalf("cancel is %d then %d, want ZABORT(%d) then ZFIN(%d)",
-			first.Type, second.Type, zmodem.ZABORT, zmodem.ZFIN)
+	for i := 10; i < len(cancel); i++ {
+		if cancel[i] != 0x08 {
+			t.Fatalf("cancel byte %d is %#x, want a backspace: %q", i, cancel[i], cancel)
+		}
+	}
+
+	// And a peer of ours reads it as a cancel, not as line noise to wait past.
+	if _, err := zmodem.NewReader(bytes.NewReader(cancel)).Next(); !errors.Is(err, zmodem.ErrCanceled) {
+		t.Fatalf("our own parser made %v of the cancel, want ErrCanceled", err)
+	}
+}
+
+// TestARealSZAnnouncesADownload: lrzsz's sz opens by printing "rz" and then
+// announcing with a ZRQINIT whose four argument bytes are zero. Both captures
+// below are from lrzsz 0.12.20 over a pty.
+//
+// Reading "has arguments" as "an rz waits" is what showed the upload dialog —
+// the file-open one — to a user who had just typed sz.
+func TestARealSZAnnouncesADownload(t *testing.T) {
+	sz := []byte("rz\r**\x18B00000000000000\r\x8a\x11")
+	at := bytes.Index(sz, []byte("**"))
+	if at < 0 {
+		t.Fatalf("no frame in the capture: %q", sz)
+	}
+	if (&lrzszPeer{stream: bytes.NewReader(nil)}).accept(sz[at:]) {
+		t.Fatal("a real sz announce was read as an rz: that is the file-open dialog the user got")
+	}
+
+	rz := []byte("rz waiting to receive.**\x18B0100000023be50\r\x8a\x11")
+	at = bytes.Index(rz, []byte("**"))
+	if at < 0 {
+		t.Fatalf("no frame in the capture: %q", rz)
+	}
+	if !(&lrzszPeer{stream: bytes.NewReader(nil)}).accept(rz[at:]) {
+		t.Fatal("a real rz announce was not read as an upload")
 	}
 }
 

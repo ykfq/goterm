@@ -38,7 +38,7 @@ func (s *Sender) shake(r *Reader, announce bool) error {
 		case ZRQINIT:
 			// Announcing: this is `rz` waiting, so answer and continue. Asking:
 			// this is `sz` announcing, so there is nothing to upload to.
-			withBanner := len(f.Args) > 0
+			withBanner := !f.Bare()
 			if !announce && !withBanner {
 				return ErrPeerWantsDownload
 			}

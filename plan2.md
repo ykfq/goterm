@@ -182,6 +182,14 @@
   不压内置、长词优先、中途换表即生效）+ settings 解析/限幅/落盘往返测试。
 - （2026-11-20）`less` 高亮：`internal/highlight` 的 `colourSeen`；真实 `less -R` 抓包形状的
   测试、搜索反显只挡一行、vim 屏幕逐字节不变；破坏性验证去掉 `colourSeen` 即变红。
+- （2026-12-07）lrzsz 的 `sz` 不再是"打开"对话框、取消也不再卡死。两处都是对着**真 lrzsz 0.12.20** 查出来的：
+  ① 方向判断用 `len(Args) > 0` 认 `rz`，但真 `sz` 的开场 ZRQINIT **带 4 个 0 参数**（`**\x18B00000000000000`，pty 抓包），
+  于是 `sz` 被当成上传，弹的是"打开文件"的那个框。现在按"有没有非零参数"判断（`Frame.Bare()`），
+  `TestARealSZAnnouncesADownload` 用抓到的两个真帧钉住（sz 的 ZRQINIT → 下载；rz 的 ZRINIT → 上传）。
+  ② 取消发的是 ZABORT+ZFIN，真 `sz` 根本不认，continue 每秒重发 ZRQINIT（屏幕上那串 `**B00000000000000`），
+  只有关标签能出来。改成 **10 个 CAN + 10 个退格**（lrzsz 自己放弃时的写法），pty 实测立刻退出；
+  解析器也把连续 CAN 认成取消（`TestZmodemCancelIsTheCharactersLRZSZHears`），取消后的 2 秒静默窗口**只丢协议帧**、
+  不再把帧当文本打到屏幕（且不会像先前那样用阻塞读去数退格，把整个取消卡住）。
 - （2026-12-07）翻页键：`PageUp` / `PageDown` 现在**滚动历史**（无修饰键），历史滚到头或遇到全屏程序（alt screen，没有历史可滚）
   时按键照旧交给程序——`Performable` 绑定，`TestPageUpScrollsTheHistory` / `TestPageUpReachesAFullScreenProgram` 钉住。
   之前它们根本没绑到滚动：按下只是把 `\x1b[5~` 打进 shell，"看不见历史"里有一半是这个。11-24 那批"把滚轮做成 PageUp/PageDown 菜单项"
