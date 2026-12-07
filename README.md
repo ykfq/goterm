@@ -23,7 +23,9 @@ This branch (`mygo-native`) replaces the 1.4.0 Wails/Vue/xterm frontend. What wo
 - Tabs: several sessions, duplicate without a second login, reconnect, close.
 - **Switching tabs puts the keyboard in the terminal** — type immediately, no second click.
 - Real terminal: colours, mouse reporting, scrollback, selection, copy/paste, search
-  (Ctrl+Shift+F), IME composition at the cursor, OSC 52 copy.
+  (Ctrl+Shift+F), IME composition at the cursor, OSC 52 copy. Paste is **Ctrl+Shift+V**
+  (Shift+Insert too): **Ctrl+V goes to the program as typed**, so it stays vim's block-wise
+  visual selection.
 - Session logging to `%APPDATA%\goterm\logs` (off by default, switchable at runtime).
 - **Keyword highlighting** for plain output (`cat`, `tail`, `head`, `ps`, `tee`, `less`, batch
   `top`, logs): severities, addresses, URLs, timestamps, shell/bash vocabulary, syslog and nginx.
@@ -40,7 +42,8 @@ This branch (`mygo-native`) replaces the 1.4.0 Wails/Vue/xterm frontend. What wo
   (trzsz-go with ZMODEM enabled), with the progress bar drawn in the terminal; downloads land in
   `%APPDATA%\goterm\downloads`.
 - Settings in `settings.json`: theme, font family/size, scrollback (MB), logging, remote encoding
-  (UTF-8/GB18030/Big5/Shift_JIS), select-to-copy, idle hours, data directory.
+  (UTF-8/GB18030/Big5/Shift_JIS), select-to-copy, double-click word separators, idle hours, data
+  directory.
 
 Not ported yet (tracked in [plan2.md](plan2.md)): MobaXterm `.msyn` import,
 the known-hosts review beyond listing/forgetting, and resizing the scrollback of an open terminal
@@ -69,8 +72,8 @@ The release workflow builds a zip with both files, the licence and checksums.
 
 - **New host** (Ctrl+Shift+T), fill in the address and pick an authentication method, then
   double-click the host in the sidebar.
-- **Find** in the terminal: Ctrl+Shift+F. **File panel**: Ctrl+Shift+E. **Close tab**:
-  Ctrl+Shift+W. **Settings**: Ctrl+,.
+- **Find** in the terminal: Ctrl+Shift+F. **Paste**: Ctrl+Shift+V (Ctrl+V is the program's).
+  **File panel**: Ctrl+Shift+E. **Close tab**: Ctrl+Shift+W. **Settings**: Ctrl+,.
 - **Duplicate / Reconnect**: right-click a tab. Drop files on the terminal to upload them.
 - `goterm.exe --connect <host-id>` opens a saved host at start-up; add `--files` to bring up its
   file panel too.

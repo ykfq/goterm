@@ -1,7 +1,7 @@
 {
   "name": "GoTerm",
   "identifier": "dev.ykfq.goterm",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "macos": {
     "minimumSystemVersion": "13.0"
   },

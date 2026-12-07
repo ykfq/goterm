@@ -35,6 +35,11 @@ import (
 // Silence is not permanent. The state is re-read every window, so the first
 // line the user submits (or cancels with Ctrl-C) puts the keystroke back on.
 //
+// The window is per session and counted from that session's own last input —
+// see nudgeClock. Typing restarts it, so a tab in use is never interrupted, and
+// a re-arming (a settings change, a transfer ending) never turns into a burst:
+// the booking it makes is measured from the same clock.
+//
 // Only two things stop it, and both are red lines: a transfer owns the stream
 // (红线 4), and the user has been gone past the idle window (红线 8).
 const (
@@ -136,13 +141,20 @@ func (s *Session) nudgeLoop(stop <-chan struct{}, gate func() bool) {
 	for {
 		opts := s.nudgeOptions()
 		if !opts.On {
+			// Waiting for the switch to go back on means waiting on the wake as
+			// well as on the clock: setNudge raises it, and a switch that only
+			// took effect on the next poll looks exactly like one that does
+			// nothing.
 			select {
 			case <-stop:
 				return
+			case <-s.wake():
 			case <-time.After(5 * time.Second):
 			}
-			// A fresh window when the switch goes back on.
-			s.nudgeDue.Store(0)
+			if s.nudgeOptions().On {
+				// A fresh window from the current clock, booked below.
+				s.nudgeDue.Store(0)
+			}
 			continue
 		}
 		now := time.Now()
@@ -153,11 +165,7 @@ func (s *Session) nudgeLoop(stop <-chan struct{}, gate func() bool) {
 			// program that keeps printing does not reset a TMOUT, so letting
 			// output postpone the keystroke is one more way for a session that
 			// is busy but typed-at to be logged out.
-			from := s.connectedAt.Load()
-			if at := s.nudgeSentAt.Load(); at != 0 {
-				from = at
-			}
-			s.nudgeDue.Store(book(time.Unix(0, from), opts.interval()).UnixNano())
+			s.nudgeDue.Store(book(s.nudgeClock(), opts.interval()).UnixNano())
 			continue
 		}
 		if at := time.Unix(0, due); now.Before(at) {
@@ -176,6 +184,28 @@ func (s *Session) nudgeLoop(stop <-chan struct{}, gate func() bool) {
 		s.nudgeOnce()
 		s.nudgeDue.Store(book(time.Now(), opts.interval()).UnixNano())
 	}
+}
+
+// nudgeClock is what this session's window is counted from: the latest of the
+// moment it opened, its own last keystroke, and the last input the user typed
+// into it. It is per session on purpose. Two tabs on one connection share the
+// transport keepalive and its idle clock, because that is the connection's; but
+// each of them has its own shell, its own prompt and its own `TMOUT`, so each is
+// idle on its own schedule. Counting the window from the connect time instead
+// made a long-open tab due on every re-arming, and a re-arming reaches every
+// session at once — which is how one tab's Enter turned into everyone's.
+func (s *Session) nudgeClock() time.Time {
+	at := s.connectedAt.Load()
+	if v := s.nudgeSentAt.Load(); v > at {
+		at = v
+	}
+	if v := s.lastInputAt.Load(); v > at {
+		at = v
+	}
+	if at == 0 {
+		return time.Now()
+	}
+	return time.Unix(0, at)
 }
 
 // book is the next keystroke: one window from `from`, with the jitter taken off

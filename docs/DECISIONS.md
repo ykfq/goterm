@@ -687,6 +687,74 @@ the state it fixes.
 and pins the absence of the clear sequences; `TestResetTerminalIsACommandWithAKey`
 keeps the command in the View menu.
 
+### A reconnect was two terminals on one stream (2026-12-07)
+
+Reported after a reconnect: the old history was gone and could not be scrolled to,
+the new session was slow, the cursor was not on the newest line, and output landed
+on top of the line the cursor was on.
+
+`startTerminal` built the emulator on every connect and kept only the first: the
+reconnect's terminal was constructed with `Conn: t.Screen` and then dropped. That is
+not a no-op. `terminal.New` starts `go t.read()` the moment it has a Conn, and the
+Conn is the tab's screen — so the discarded terminal stays alive as a second reader
+of the same session, and the two take turns eating its bytes. Every reconnect left
+another one behind.
+
+Measured in a container with the real libghostty-vt (this machine's glibc is 2.17 (CentOS 7)
+and will not load it, so the engine tests had been skipping): goroutines parked in
+`tabScreen.Read` were 1 after the first connect, 2 after one reconnect, 3 after two.
+`spam 3000` reached the visible terminal as 1469 of 3000 lines and took over 25
+seconds — the shell looked stuck, and the half-sequences that did arrive are what
+"output on top of the cursor" was.
+
+The fix is one construction site: a terminal is built on the first connect
+(`needsTerminal` → `buildTerminal`) and never again for that tab. The screen counts
+its readers (`tabScreen.readers`), because "one tab, one terminal" is the invariant
+that broke and it should be assertable rather than remembered:
+`TestAReconnectLeavesOneReaderOnTheSession` reads the counter, and shows the old
+code at 2.
+
+The old history was never actually cleared — `TestAReconnectKeepsTheScrollback` passes
+on both versions. What was broken was that over half of everything the session said
+never arrived, the new prompt included, which is indistinguishable from history
+vanishing when you are looking at the tab.
+
+### One tab's Enter became everyone's Enter (2026-11-26)
+
+Reported: the idle keystroke arrived in every open tab at once, including tabs
+whose countdown had not run out. Asked for: one idle clock and one keepalive per
+SSH connection.
+
+The keystroke was already one loop per session, and each session held its own
+booking — what was shared was the *clock the booking is measured from*: the
+session's connect time. A tab open longer than the window is therefore always
+due, so anything that re-armed a booking (a settings change, a transfer ending)
+typed into every session at once, and a tab the user had just been working in was
+no less due than one left open overnight.
+
+So the window is measured from the session's own clock: the latest of when it
+opened, when it last typed a keystroke of its own, and when the user last typed
+into it. Typing restarts that session's window — which is what "idle" has always
+been supposed to mean — and re-arming stops being an event that can fire, because
+the booking it makes is measured from the same clock.
+
+The window is per **session**, deliberately, even though tabs on one connection
+share one transport keepalive and one idle clock: each tab has its own shell, its
+own prompt and its own `TMOUT`, so each is idle on its own schedule. The shared
+clock stays where it belongs — on the connection, deciding whether the link is
+still being defended.
+
+A second bug fell out of the test written for this: the loop's "switched off"
+branch waited on `stop` and a five-second poll, but not on the wake channel — so
+turning the keystroke *on* did nothing for up to five seconds, the opposite of
+what `setNudge` promises in its own comment. It waits on the wake as well now.
+
+Both tests are arranged with the switch off — the clocks are set, then the
+keystroke is armed — because writing a booking from the test to park the loop is
+not an arrangement, it is a coin toss against the loop's own read and write. The
+first version of these tests was written that way and passed for the wrong
+reason.
+
 ### `less` gets the colours `cat` gets (2026-11-20)
 
 The report: "I read files with `less` most of the time, and it has no

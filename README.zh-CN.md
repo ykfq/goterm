@@ -20,7 +20,8 @@
 - 多标签：复制标签不二次登录、重连、关闭。
 - **切换标签后键盘直接落在终端里**，不用再点一次终端。
 - 真终端：颜色、鼠标上报、回看、选择、复制粘贴、搜索（Ctrl+Shift+F）、输入法在光标处组字、
-  OSC 52 复制。
+  OSC 52 复制。粘贴是 **Ctrl+Shift+V**（Shift+Insert 也行）：**Ctrl+V 原样交给程序**，
+  所以在 vim 里仍是块选择。
 - 会话日志写入 `%APPDATA%\goterm\logs`（默认关闭，运行时开关即时生效）。
 - **纯文本输出关键字高亮**（`cat`、`tail`、`head`、`ps`、`tee`、`less`、`top -b`、普通日志）：
   日志级别、IP/URL/时间、shell/bash 命令、syslog 与 nginx 日志/配置。程序自己上了色的画面
@@ -33,7 +34,7 @@
 - **trzsz 与 lrzsz**：`trz`/`tsz`、`rz`/`sz` 由会话字节流里的过滤器处理（trzsz-go，已开 ZMODEM），
   进度条画在终端里；下载默认落到 `%APPDATA%\goterm\downloads`。
 - 设置存 `settings.json`：主题、字体与字号、回看（MB）、日志、远端编码
-  （UTF-8/GB18030/Big5/Shift_JIS）、选中即复制、闲置小时数、数据目录。
+  （UTF-8/GB18030/Big5/Shift_JIS）、选中即复制、双击选词的分隔符、闲置小时数、数据目录。
 
 尚未迁移（见 [plan2.md](plan2.md)）：`.msyn` 导入、Known hosts 的复核
 （目前只能列出与遗忘）、已开终端的回看大小调整（重连生效）；远端编码切换已对已开会话即时生效。
@@ -60,7 +61,7 @@ go tool mygo build -platform windows/amd64 -o out -skip-installer
 ## 使用
 
 - **新建主机**（Ctrl+Shift+T），填地址并选择认证方式，然后在侧栏双击主机连接。
-- 终端内搜索：Ctrl+Shift+F；文件面板：Ctrl+Shift+E；关闭标签：Ctrl+Shift+W；设置：Ctrl+,。
+- 终端内搜索：Ctrl+Shift+F；粘贴：Ctrl+Shift+V（Ctrl+V 归程序）；文件面板：Ctrl+Shift+E；关闭标签：Ctrl+Shift+W；设置：Ctrl+,。
 - 标签右键：Duplicate（复制）、Reconnect（重连）。文件拖到终端即上传。
 - `goterm.exe --connect <主机ID>` 启动时直接连接已保存的主机；加 `--files` 同时打开文件面板。
 

@@ -124,9 +124,36 @@
   让终端引擎类测试在 Linux 上确定性 SKIP（与库缺失时同一出口）；Windows/macOS 不受影响，
   终端插件由 CI 在 Windows 上验证。
 
+**新增（2026-12-01，粘贴键让位给 vim）**
+
+- **Ctrl+V 不再粘贴，改走 Ctrl+Shift+V**：mygo 在 Windows 上的默认键位（沿用 Windows Terminal）
+  把 Ctrl+V 绑成"剪贴板非空即粘贴"，于是 vim 的块选择（Ctrl+V）在剪贴板有内容时——也就是复制了要改
+  的代码之后——永远进不去。现在用 `Options.Keybinds`（`paste_keys.go`）覆盖：`Ctrl+V → ActionNone`
+  （原样把 0x16 交给程序，和 Linux 上默认、以及所有不做剪贴板绑定的终端一致），
+  `Ctrl+Shift+V → ActionPaste`（与默认的 Control+Shift+V 一致，另保留 Shift+Insert）；
+  macOS 的 Command+V 不动。行内粘贴仍走 `OnPaste`（多行先问，见 §2.3）。
+  `TestPasteKeyWinsOverTheDefaults` 以 Windows 形状的默认表验证覆盖后 Ctrl+V 无绑定、Ctrl+Shift+V 粘贴
+  （去掉覆盖即红）；`TestControlVPastesNothingAndReachesTheProgram` 在能加载终端引擎的平台上逐字节钉住
+  （本机 glibc 2.17 载不动 native 库，此处 SKIP，Windows CI 会跑）。
+
+**新增（2026-12-02，单词分隔符）**
+
+- **双击选词的分隔符可配**：mygo 终端把双击选词整段交给 libghostty-vt，它的分隔符是写死的
+  （空格、制表符、引号、括号和 `|:;,<>$` 等），路径、选项、URL 里的 `/ = ? & @` 一律留在词内。
+  在 mygo fork（`feat/terminal-word-separators`）加 `Options.WordSeparators` 与
+  `Terminal.SetWordSeparators`，经 `GHOSTTY_SELECTION_GESTURE_EVENT_OPT_WORD_BOUNDARY_CODEPOINTS`
+  传给选择手势——这个选项在 mygo 现有的 pinned 库里就有，因此不必重建 native 库，也不碰其余语义：
+  分隔符上双击选中该段分隔符、双击后拖动按整词、三击选行、Alt 矩形拖选都仍是 Ghostty 的行为。
+  空值保持 Ghostty 默认，不设的应用行为完全不变。
+  GoTerm 侧：设置 → 行为 →「Double-click word separators」，默认填入 Ghostty 的列表，
+  改完即时作用到已开会话（终端没这方法时按接口探测跳过，旧 mygo 仍可编译）。
+  测试：`word_test.go` 用真实终端逐词验证（默认 `foo=bar`、`=` 为分隔符时 `foo`、分隔符上选中 `=`、
+  整词拖动 `foo=bar baz`、清空后恢复默认）；本机 glibc 2.17 载不动 native 库，这些用例在此 SKIP，
+  与 Windows 验证相互独立的部分（设置默认值/限幅/落盘）在 `internal/settings` 有本地测试。
+
 **尚未落地**
 
-- P4：单词分隔符可配；回看大小对已开终端需重连（终端库没有运行时 setter）。
+- P4：回看大小对已开终端需重连（终端库没有运行时 setter）。
 - 高亮 `.msyn` 导入（自定义关键字已落地；`.msyn` 文件解析仍未做，内置 + 自定义已覆盖日常）。
 - P5：automation 端到端脚本、CI 首次全量验证。
 
@@ -155,6 +182,20 @@
   不压内置、长词优先、中途换表即生效）+ settings 解析/限幅/落盘往返测试。
 - （2026-11-20）`less` 高亮：`internal/highlight` 的 `colourSeen`；真实 `less -R` 抓包形状的
   测试、搜索反显只挡一行、vim 屏幕逐字节不变；破坏性验证去掉 `colourSeen` 即变红。
+- （2026-12-07）重连不再多出一个终端：`startTerminal` 原先**每次连接**都 `terminal.New`，重连时新建的那个被丢掉——
+  但 `terminal.New` 一旦拿到 Conn 就立刻 `go t.read()`，而 Conn 就是那个 tab 的 screen。于是每重连一次，
+  同一个会话上就多一个读者；两个读者轮流吞字节。实测（容器里加载真 libghostty-vt，旧代码）：首连 1 个读者，
+  重连一次 2 个、两次 3 个；`spam 3000` 只有 **1469/3000** 行到达屏幕（另一半被丢弃的终端吃掉），25 秒还没跑完；
+  修复后 1 个读者、3000/3000、0.8 秒。现在终端只在**首次连接**构建（`needsTerminal` + `buildTerminal`），
+  并且 `tabScreen.readers` 把"一个 tab 一个读者"变成可断言的量：`TestAReconnectLeavesOneReaderOnTheSession`
+  在旧代码上报 `2 readers on the tab's screen after the reconnect`，修复后绿。
+  `TestAReconnectKeepsTheScrollback`（历史仍在）两边都绿——**历史并没有被清掉**，用户看到的"输出没了"是半数输出
+  从未到达屏幕、以及被截断的转义序列把画面打乱。
+- （2026-11-26）键击窗口改成**每个会话自己算**：窗口从「该会话最后一次用户输入 / 自己最后一次键击 / 会话建立」三者最晚者起算，
+  用户在某个标签敲键会重启**那个会话**的窗口（`Write` 里记 `lastInputAt` 并 `revive`），不再出现"刚用过的标签也被发回车、而且所有标签同时被发"。
+  根因是窗口只从**连接建立时间**起算：开着超过一个窗口就永远处于"已到期"，于是任何一次重新装填（改设置、传输结束）都会让**每个**会话立刻各发一次回车。
+  另修 `!opts.On` 分支只听 `stop` 不听 `wake`，导致开关从关到开最多要等 5 秒才生效（与 `setNudge` 注释承诺相反）。
+  `TestAFreshlyUsedSessionIsNotTypedInto`、`TestEachSessionKeepsItsOwnWindow` 钉住（两条在修复前都红）。
 - （2026-11-20）设置页：`settings_dialog_test.go` 钉住回车续行（旧写法会拼成
   `RED: error|fatalGREEN: info`）、每行颜色落到设置、错色名提示、拖拽改尺寸与夹紧、
   控件右端距边沿 ≥ 滚动条宽度、关键词框常显滚动条、Storage 页最矮高度时折叠处被裁剪且可滚到底。
@@ -204,7 +245,7 @@
 | `grep --color` 不覆盖 | 程序自己设置了前景/背景/反显时，该行不再注入颜色；粗体/下划线仍可叠加 | ✅ |
 | 自定义关键字 / `.msyn` 导入 | 内置 shell/bash/syslog/nginx/data/words 规则；自定义关键字走 `highlightWords`，每行 `颜色: 词1|词2`（颜色名或 `#RRGGBB`，不写用默认色，旧格式兼容），设置页逐行编辑、回车续行、即时生效；`.msyn` 导入未做 | ✅ |
 | 字体只列等宽 | `internal/fonts` 不变，`ui.RegisterFont`/`terminal.Font` | ✅ |
-| 单词分隔符可配 | Ghostty 选择规则固定 | ⚠️ |
+| 单词分隔符可配 | `Options.WordSeparators`（mygo fork）：双击按 Ghostty 的"全分隔符/全非分隔符"规则选词，分隔符列表由应用给出；空=Ghostty 默认；运行中 `SetWordSeparators` 即时生效；双击拖动仍按整词、三击仍选整行。设置 → 行为 里可编辑，默认列表含空格与制表符 | ✅ |
 | 自定义背景色 / 主题 | `terminal.Theme` + Ghostty 主题列表 | 🚧 |
 | htop/systemctl 撑不满 | VT 自带 reflow + resize | ✅ |
 | 块字符粘连 | Ghostty 自绘块/框线，无需开关 | ✅（旧开关取消） |
@@ -225,6 +266,7 @@
 | 选中即复制 | `terminal.CopyOnSelect` | 🚧 |
 | 多行粘贴确认 | `Options.OnPaste`（`paste.go`）：先剥终端控制序列（SGR/CSI/OSC/DCS，连同被截断的半个序列）；多行弹**可编辑的多行文本框**——里面就是将要发送的全文（旧版只给首行预览，等于让用户批准三行却只看见一行），勾选项「逐行去掉行尾空格 + 去掉末尾空行」默认开启（末尾空行会被 shell 当成一条命令跑掉；行尾空格会混进命令里）；发送前把 CRLF/LF 统一成**单个 CR**——否则每个换行被终端读成两次回车，每两行之间多跑一条空命令；**Paste 是默认按钮，回车即粘贴**（按钮持有键盘；文本框故意不抢焦点，因为在那里回车必须是换行）；干净单行走终端自己的快速路径；**对话框关闭（Paste/Cancel/Escape 任一条路）都把键盘还给终端**，否则会"窗口看着活着、鼠标能用、敲键没反应"，得点一下才恢复 | ✅ |
 | 终端 paste 接管 | 原生剪贴板，`OnPaste` | ✅ |
+| **粘贴键 Ctrl+Shift+V，Ctrl+V 归程序** | `paste_keys.go`：Windows 上 mygo 默认的 `Ctrl+V → 可执行粘贴` 被覆盖为无绑定（vim 块选择可用），`Ctrl+Shift+V` 粘贴，Shift+Insert 保留；macOS 用 Command+V | ✅ |
 | TUI 右键归程序，Shift+右键本地菜单 | Ghostty 默认行为 | ✅ |
 | OSC 52 复制（只写不读） | `NoClipboardWrite=false` + `ClipboardRead=Deny` | ✅ |
 | Shift+拖选复制 | Ghostty 选择模型 | ✅ |

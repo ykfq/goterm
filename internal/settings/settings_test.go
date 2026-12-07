@@ -227,3 +227,38 @@ func TestAFileFromTheBrokenBuildGetsOneMinuteAndOn(t *testing.T) {
 		t.Fatalf("migration changed the theme to %q", got.Theme)
 	}
 }
+
+// TestWordSeparators: the list a double click's word selection ends at
+// starts as the terminal library's own, and an empty or oversized one from a
+// file is repaired, so the settings box never shows nothing.
+func TestWordSeparators(t *testing.T) {
+	d := Default()
+	for _, r := range " \t'\"" {
+		if !strings.ContainsRune(d.WordSeparators, r) {
+			t.Errorf("the default separators %q lack %q", d.WordSeparators, r)
+		}
+	}
+	for _, tc := range []struct{ in, want string }{
+		{"", DefaultWordSeparators},
+		{strings.Repeat("x", MaxWordSeparators+1), DefaultWordSeparators},
+		{"/=?", "/=?"},
+	} {
+		s := Default()
+		s.WordSeparators = tc.in
+		s.Clamp()
+		if s.WordSeparators != tc.want {
+			t.Errorf("WordSeparators %q clamped to %q, want %q", tc.in, s.WordSeparators, tc.want)
+		}
+	}
+
+	// It survives the file, tab included.
+	path := filepath.Join(t.TempDir(), "settings.json")
+	want := Default()
+	want.WordSeparators = " \t/=?"
+	if err := want.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load(path); got.WordSeparators != want.WordSeparators {
+		t.Fatalf("WordSeparators loaded as %q, want %q", got.WordSeparators, want.WordSeparators)
+	}
+}

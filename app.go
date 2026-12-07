@@ -28,7 +28,7 @@ import (
 )
 
 // Version is what the status bar and About show.
-const Version = "2.4.0"
+const Version = "2.4.1"
 
 // App is GoTerm's state. In 1.x this type was a Wails service and the frontend
 // called it over IPC; now it is an ordinary Go value that the view reads on the
@@ -95,6 +95,13 @@ type App struct {
 	// sidebarHidden folds the host list away (Ctrl+Shift+B). The width it had
 	// is kept, so showing it again restores what the user chose.
 	sidebarHidden bool
+
+	// menuWheelDown and menuWheelUp are the keys the wheel directions are bound
+	// to: the View menu's "Scroll Screen Down" / "Scroll Screen Up" and their
+	// accelerators. A program that takes the mouse never sees the terminal's own
+	// wheel as paging, so these are the keys a user can press; see wheel.go.
+	menuWheelDown ui.Key
+	menuWheelUp   ui.Key
 
 	// diary is the keepalive log file, when it could be opened (see openDiary).
 	diary *os.File
@@ -729,10 +736,53 @@ func (a *App) startTerminal(t *Tab) {
 	// The screen outlives the sessions on it: a reconnect keeps the terminal,
 	// the scrollback, the font size and the theme, and only the shell behind it
 	// is new.
-	fresh := t.Term == nil || t.Screen == nil
+	//
+	// The terminal itself is built on the first connect and never again for
+	// this tab. Building one and throwing it away is not a no-op: New starts
+	// reading its Conn at once, and the Conn is the screen — so a discarded
+	// terminal stays alive as a second reader of the same session, and the two
+	// take turns eating its bytes. That is what a reconnect did: the new
+	// shell's first output went to a terminal no view shows, the visible one
+	// received the rest cut into pieces, and the tab looked stuck with text
+	// landing on the line the cursor was on.
+	fresh := needsTerminal(t)
 	if fresh {
 		t.Screen = newTabScreen()
+		if !a.buildTerminal(t) {
+			return
+		}
 	}
+	t.Screen.attach(conn)
+	t.Conn = conn
+	if !fresh {
+		// A new shell behind an old screen. Whatever the last program left on
+		// the emulator — a hidden cursor, the alternate screen, the kitty
+		// keyboard flags — is undone here, and the screen itself is kept.
+		t.Term.Feed([]byte(terminalReset))
+		t.Term.Feed([]byte("\r\n"))
+	}
+	t.Focus.Focus()
+	if a.startFiles {
+		a.startFiles = false
+		a.toggleSFTP(t)
+	}
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+}
+
+// needsTerminal says whether this connect has to build the tab's terminal: the
+// first one, and never a reconnect. It is a function rather than two nil checks
+// at the call site because the invariant is the one a reconnect broke.
+func needsTerminal(t *Tab) bool { return t.Term == nil || t.Screen == nil }
+
+// buildTerminal constructs the tab's emulator and stores it — once per tab, on
+// the first connect. A reconnect never calls it (see startTerminal): a terminal
+// is a reader of the screen, and a tab has exactly one.
+//
+// It reports whether there is a terminal to show; an engine that will not load
+// is the tab's error, as it always was.
+func (a *App) buildTerminal(t *Tab) bool {
 	term, err := terminal.New(terminal.Options{
 		Conn:       t.Screen,
 		Font:       terminal.Font{Family: a.prefs.FontFamily, Size: float32(a.prefs.FontSize)},
@@ -743,7 +793,8 @@ func (a *App) startTerminal(t *Tab) {
 		Cursor: terminal.CursorBar,
 		// Pastes are cleaned of terminal control sequences and a multi-line
 		// paste asks first (see paste.go).
-		OnPaste: func(d transfer.Data) bool { return a.pasteText(t, d) },
+		OnPaste:  func(d transfer.Data) bool { return a.pasteText(t, d) },
+		Keybinds: pasteKeybinds(),
 		CopyOnSelect: func() terminal.CopyOnSelect {
 			if a.prefs.CopyOnSelect {
 				return terminal.CopyOnSelectClipboard
@@ -774,28 +825,15 @@ func (a *App) startTerminal(t *Tab) {
 	if err != nil {
 		t.Status = StatusFailed
 		t.Err = "Terminal engine: " + err.Error()
-		return
+		return false
 	}
-	if fresh {
-		t.Term = term
+	t.Term = term
+	// The word a double click selects ends at the user's separators, when the
+	// terminal library has them (mygo's Terminal; older ones do not).
+	if sw, ok := any(term).(interface{ SetWordSeparators(string) }); ok {
+		sw.SetWordSeparators(a.prefs.WordSeparators)
 	}
-	t.Screen.attach(conn)
-	t.Conn = conn
-	if !fresh {
-		// A new shell behind an old screen. Whatever the last program left on
-		// the emulator — a hidden cursor, the alternate screen, the kitty
-		// keyboard flags — is undone here, and the screen itself is kept.
-		t.Term.Feed([]byte(terminalReset))
-		t.Term.Feed([]byte("\r\n"))
-	}
-	t.Focus.Focus()
-	if a.startFiles {
-		a.startFiles = false
-		a.toggleSFTP(t)
-	}
-	if a.win != nil {
-		a.win.Invalidate()
-	}
+	return true
 }
 
 // terminalReset is what a tab is fed to put the emulator back into a state a
@@ -904,6 +942,9 @@ func (a *App) applySettings() {
 			t.Term.SetCopyOnSelect(terminal.CopyOnSelectClipboard)
 		} else {
 			t.Term.SetCopyOnSelect(terminal.CopyOnSelectNone)
+		}
+		if sw, ok := any(t.Term).(interface{ SetWordSeparators(string) }); ok {
+			sw.SetWordSeparators(a.prefs.WordSeparators)
 		}
 		if sw, ok := t.Conn.(interface{ SetEncoding(encode.Name) }); ok {
 			sw.SetEncoding(encode.Parse(a.prefs.Encoding))

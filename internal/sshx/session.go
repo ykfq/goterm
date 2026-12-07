@@ -132,6 +132,12 @@ type Session struct {
 	// nudgeSentAt is when this session last typed a keystroke of its own. The
 	// next one is booked a window after the later of it and the last output.
 	nudgeSentAt atomic.Int64
+	// lastInputAt is when the user last typed into this session. The window is
+	// measured from it, per session: a tab the user typed in a second ago is not
+	// idle, whatever its connect clock says, and its sibling on another host may
+	// have been idle for an hour. Measuring the window from connect time made
+	// every re-arming type into every tab at once.
+	lastInputAt atomic.Int64
 	connectedAt atomic.Int64
 	// transferring is set while a transfer owns the byte stream.
 	transferring atomic.Bool
@@ -211,6 +217,14 @@ func (s *Session) Write(p []byte) error {
 	}
 	s.bytesOut.Add(int64(len(p)))
 	s.trackTyped(p)
+	if !s.transferring.Load() {
+		// Typed input restarts this session's idle window (see nudge.go). A
+		// transfer's bytes are not the user typing: the filter writes through
+		// this same path, and treating them as input would leave the nudge
+		// reading a line full of protocol data as a command being edited.
+		s.lastInputAt.Store(time.Now().UnixNano())
+		s.revive() // the booking it is holding is now the wrong one
+	}
 	if s.link != nil {
 		// Typed input is what the idle window is measured from. The clock lives
 		// on the connection, so a keystroke in any duplicated tab keeps the

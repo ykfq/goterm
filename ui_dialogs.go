@@ -195,6 +195,16 @@ func (a *App) settingsBehaviour(c *ui.Context) {
 			ui.Text(c, "Matched case-insensitively. ASCII words match whole words only; anything else matches as written. Built-in colours win where they already matched.").
 				FontSize(11).TextColor(c.Theme().TextMuted)
 
+			ui.Field(c, "Double-click word separators", func() {
+				input := ui.TextInput(c, &a.prefs.WordSeparators).Label("Word separators")
+				input.Grow(1)
+				if input.Changed() {
+					a.applySettings()
+				}
+			})
+			ui.Text(c, "A double click selects the run of characters between two of these. Space and tab come with the defaults; add the punctuation whose words you copy whole, such as / = ? & @. Clearing the box puts the defaults back.").
+				FontSize(11).TextColor(c.Theme().TextMuted)
+
 			ui.Field(c, "Record every session to a log file", func() {
 				if ui.Switch(c, &a.prefs.SessionLogging).Changed() {
 					a.applySettings()

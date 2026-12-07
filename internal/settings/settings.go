@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"unicode/utf8"
 
 	"github.com/ykfq/goterm/internal/atomicfile"
 )
@@ -23,6 +24,11 @@ const (
 	MaxFontSize         = 32
 	MinIdleHours        = 1
 	MaxIdleHours        = 744
+	// MaxWordSeparators bounds the double-click word separator list, and
+	// DefaultWordSeparators is Ghostty's own, which a double click uses when
+	// the list is empty.
+	MaxWordSeparators     = 64
+	DefaultWordSeparators = " \t'\"│`|:;,()[]{}<>$"
 	// Idle nudge bounds, in seconds. The floor is 15 s so a hand-edited file
 	// cannot turn the keystroke into a flood; the ceiling is half an hour,
 	// past which a bastion's timer would have fired first anyway.
@@ -70,15 +76,22 @@ const SchemaVersion = 3
 // a font of size 0.
 type Settings struct {
 	// Version is the schema that wrote this file (see SchemaVersion).
-	Version          int     `json:"version,omitempty"`
-	Theme            string  `json:"theme"` // system | light | dark
-	FontFamily       string  `json:"fontFamily"`
-	FontSize         int     `json:"fontSize"`
-	ScrollbackMB     int     `json:"scrollbackMB"`
-	SessionLogging   bool    `json:"sessionLogging"`
-	Highlight        bool    `json:"highlight"`
-	Encoding         string  `json:"encoding"`
-	CopyOnSelect     bool    `json:"copyOnSelect"`
+	Version        int    `json:"version,omitempty"`
+	Theme          string `json:"theme"` // system | light | dark
+	FontFamily     string `json:"fontFamily"`
+	FontSize       int    `json:"fontSize"`
+	ScrollbackMB   int    `json:"scrollbackMB"`
+	SessionLogging bool   `json:"sessionLogging"`
+	Highlight      bool   `json:"highlight"`
+	Encoding       string `json:"encoding"`
+	CopyOnSelect   bool   `json:"copyOnSelect"`
+	// WordSeparators are the characters at which a double click's word
+	// selection ends: double-clicking in a terminal selects the run of
+	// characters between two of them, so copying a path, an option or a URL
+	// whole depends on what is in here. Space and tab are in it by default,
+	// so words still end at spaces; add the punctuation whose words you
+	// copy, such as /=?& or @. Empty restores DefaultWordSeparators.
+	WordSeparators   string  `json:"wordSeparators"`
 	IdleTimeoutHours int     `json:"idleTimeoutHours"`
 	SidebarWidth     float32 `json:"sidebarWidth"`
 	// LastUploadDir is where the next upload dialog opens.
@@ -123,6 +136,7 @@ func Default() Settings {
 		Highlight:        true,
 		Encoding:         "utf-8",
 		CopyOnSelect:     true,
+		WordSeparators:   DefaultWordSeparators,
 		IdleTimeoutHours: 24,
 		SidebarWidth:     268,
 		SettingsWidth:    DefaultSettingsWidth,
@@ -153,6 +167,9 @@ func (s *Settings) Clamp() {
 	}
 	if s.IdleNudgeSeconds < MinNudgeSeconds || s.IdleNudgeSeconds > MaxNudgeSeconds {
 		s.IdleNudgeSeconds = Default().IdleNudgeSeconds
+	}
+	if s.WordSeparators == "" || utf8.RuneCountInString(s.WordSeparators) > MaxWordSeparators {
+		s.WordSeparators = DefaultWordSeparators
 	}
 	if s.SidebarWidth < 180 || s.SidebarWidth > 520 {
 		s.SidebarWidth = Default().SidebarWidth

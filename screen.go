@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"sync"
+	"sync/atomic"
 )
 
 // tabScreen is a tab's side of its terminal.
@@ -31,6 +32,11 @@ type tabScreen struct {
 	// for a session looks again. A channel rather than a condition variable:
 	// the reader must also wake when the tab itself closes.
 	wake chan struct{}
+	// readers counts the calls reading the screen right now. A tab has one
+	// terminal, so this is 1 while one is attached and 0 between sessions;
+	// anything more is a second terminal on the same session, and the two then
+	// take turns eating its bytes (see startTerminal).
+	readers atomic.Int32
 }
 
 func newTabScreen() *tabScreen { return &tabScreen{wake: make(chan struct{})} }
@@ -57,6 +63,8 @@ func (s *tabScreen) attach(c tabConn) {
 }
 
 func (s *tabScreen) Read(p []byte) (int, error) {
+	s.readers.Add(1)
+	defer s.readers.Add(-1)
 	for {
 		s.mu.Lock()
 		c, wake, closed := s.conn, s.wake, s.closed

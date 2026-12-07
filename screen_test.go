@@ -11,6 +11,7 @@ package main
  */
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/ykfq/goterm/internal/sshtest"
 	"github.com/ykfq/goterm/internal/sshx"
 )
@@ -253,5 +255,117 @@ func TestAReconnectKeepsTheScrollback(t *testing.T) {
 	}
 	if text := tab.Term.Text(); !strings.Contains(text, "the line I was reading") {
 		t.Fatalf("the history is gone after a reconnect: %q", text)
+	}
+}
+
+// The other half of the reconnect promise: the new session's output has to
+// reach the terminal that is on screen, all of it.
+//
+// A terminal is a reader of the screen, and a tab has exactly one. startTerminal
+// used to build a terminal on every connect and keep only the first, so each
+// reconnect left another reader on the same session: the two took turns eating
+// the bytes, and the tab showed half a shell with text landing on the line the
+// cursor was on.
+func TestAReconnectLeavesOneReaderOnTheSession(t *testing.T) {
+	srv, err := sshtest.New(sshtest.Options{User: "u", Password: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	host, portStr, err := net.SplitHostPort(srv.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := sshx.Config{Host: host, Port: port, User: "u", Password: "p"}
+
+	app, err := NewApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	tab := &Tab{ID: "tab-one-reader", Status: StatusConnecting}
+	sess, err := app.mgr.Connect(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab.Sess = sess
+	app.startTerminal(tab)
+	if tab.Term == nil {
+		t.Skipf("terminal engine unavailable: %s", tab.Err)
+	}
+	defer tab.Term.Close()
+
+	// What reconnect does, without the dial.
+	tab.Screen.attach(nil)
+	tab.Sess.Close()
+	again, err := app.mgr.Connect(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab.Sess = again
+	app.startTerminal(tab)
+
+	// The invariant, read off the screen itself: one terminal attached, so one
+	// reader — and it has to stay one, not be one at the moment a sample is
+	// taken. The old code parked another reader on this stream per reconnect,
+	// and each of them took its share of the session's bytes.
+	// A reader between two chunks dips to 0 for an instant, so the failure is
+	// "more than one" over a window, not "not exactly one" at a sample.
+	sawOne := false
+	for settled := time.Now().Add(500 * time.Millisecond); time.Now().Before(settled); {
+		switch n := tab.Screen.readers.Load(); {
+		case n > 1:
+			t.Fatalf("%d readers on the tab's screen after the reconnect, want 1 — a second terminal is sharing the session's bytes", n)
+		case n == 1:
+			sawOne = true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !sawOne {
+		t.Fatal("no terminal is reading the tab's screen after the reconnect")
+	}
+
+	// 200 numbered lines, each printed once: any line missing is a byte the
+	// terminal did not read, because another reader was given it instead.
+	const lines = 200
+	if err := tab.Sess.Write([]byte(fmt.Sprintf("spam %d\r", lines))); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	var missing []string
+	for {
+		text := tab.Term.Text()
+		missing = missing[:0]
+		for i := 1; i <= lines; i++ {
+			if !strings.Contains(text, fmt.Sprintf("line %06d", i)) {
+				missing = append(missing, fmt.Sprintf("%06d", i))
+			}
+		}
+		if len(missing) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d lines never reached the terminal after the reconnect (first missing: %s) — something else is reading the session",
+				len(missing), lines, missing[0])
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+// The invariant a reconnect broke, without needing the engine to load: a tab
+// that already has a terminal must never build another one. Each extra terminal
+// is another reader of the tab's screen, and a session has one byte stream.
+func TestAReconnectDoesNotNeedATerminal(t *testing.T) {
+	if needsTerminal(&Tab{}) == false {
+		t.Fatal("a fresh tab was said to need no terminal")
+	}
+	connected := &Tab{Term: &terminal.Terminal{}, Screen: newTabScreen()}
+	if needsTerminal(connected) {
+		t.Fatal("a connected tab was said to need a new terminal; a reconnect would build a second reader")
 	}
 }

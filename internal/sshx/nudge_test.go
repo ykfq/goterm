@@ -496,3 +496,85 @@ func TestContinuousOutputDoesNotPostponeTheKeystroke(t *testing.T) {
 		t.Fatal("a shell that prints constantly was never nudged; TMOUT would have killed it")
 	}
 }
+
+// The window is measured from the session's own typed input.
+//
+// Reported: a tab that had just been used received the keystroke anyway, along
+// with every other open tab. The window was counted from the session's *connect
+// time*, so a tab open for an hour was due the moment anything re-armed it — and
+// every re-arming (a settings change, a transfer ending) fires across all
+// sessions at once, because a window counted from an hour-old clock is already
+// past.
+//
+// The arrangement keeps the loop out of the way while the clocks are set: the
+// keystroke is switched off, the session is arranged as "open a long stretch,
+// typed in just now", and only then is it switched on. Racing the loop with a
+// booking written from the test is not an arrangement; it is a coin toss.
+func TestAFreshlyUsedSessionIsNotTypedInto(t *testing.T) {
+	trace := traceNudges(t)
+	h := newHarness(t, sshtest.Options{})
+	h.mgr.SetNudge(NudgeOptions{On: false})
+	cfg := h.config()
+	cfg.KeepAliveSeconds = -1
+	sess := h.connect(cfg)
+	h.expectOutput(sess, readyMarker)
+
+	// A tab left open and quiet for a long stretch — its connect clock is twenty
+	// windows behind — that the user came back to and used a moment ago.
+	sess.connectedAt.Store(time.Now().Add(-20 * nudgeAfter).UnixNano())
+	typeBytes(t, h, sess, "pwd\r")
+
+	mark := len(*trace)
+	h.mgr.SetNudge(NudgeOptions{On: true, Every: nudgeAfter})
+	// The re-armed window starts at the user's keystroke, so it is a whole
+	// window long, less the jitter that comes off every booking.
+	if !waitFor(t, nudgeAfter/3, func() bool {
+		_, _, dueIn := sess.NudgeState()
+		return dueIn > 0
+	}) {
+		t.Fatal("the keystroke was not re-armed when the switch went on")
+	}
+	if _, _, dueIn := sess.NudgeState(); dueIn <= nudgeAfter/2 {
+		t.Fatalf("the window is not the session's own: due in %v, want about %v",
+			dueIn.Round(time.Millisecond), nudgeAfter)
+	}
+	time.Sleep(nudgeAfter / 2)
+	if len(*trace) != mark {
+		t.Fatalf("a session the user had just typed in was typed into: %v", *trace)
+	}
+}
+
+// Each session keeps its own clock: the one that has genuinely been sitting at a
+// prompt is the one that types, and the one that was just used waits out its own
+// window.
+func TestEachSessionKeepsItsOwnWindow(t *testing.T) {
+	trace := traceNudges(t)
+	h := newHarness(t, sshtest.Options{})
+	h.mgr.SetNudge(NudgeOptions{On: false})
+	cfg := h.config()
+	cfg.KeepAliveSeconds = -1
+	used := h.connect(cfg)
+	h.expectOutput(used, readyMarker)
+	quiet := h.connect(cfg)
+	h.expectOutput(quiet, readyMarker)
+
+	// Both have been open a long time; only one of them was just typed in.
+	old := time.Now().Add(-20 * nudgeAfter).UnixNano()
+	used.connectedAt.Store(old)
+	quiet.connectedAt.Store(old)
+	typeBytes(t, h, used, "ls\r")
+
+	h.mgr.SetNudge(NudgeOptions{On: true, Every: nudgeAfter})
+	if !waitFor(t, 4*nudgeAfter, func() bool {
+		_, sent, _ := quiet.NudgeState()
+		return sent >= 1
+	}) {
+		t.Fatal("the session that had really been idle did not type its keystroke")
+	}
+	if _, sent, _ := used.NudgeState(); sent != 0 {
+		t.Fatalf("the session the user had just used received %d keystroke(s)", sent)
+	}
+	if len(*trace) == 0 {
+		t.Fatal("no keystroke was recorded on the wire")
+	}
+}
