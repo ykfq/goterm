@@ -687,6 +687,25 @@ the state it fixes.
 and pins the absence of the clear sequences; `TestResetTerminalIsACommandWithAKey`
 keeps the command in the View menu.
 
+### PageUp scrolls the history, and still reaches the program (2026-12-07)
+
+Reported with the reconnect: after it, the history could not be scrolled to. The
+alternate screen explained part of it for a bastion's menu — a full-screen
+program's screen has no history, and the terminal refuses to scroll it on purpose
+— but the plain shell was the same, and there the cause was the binding: the
+terminal's defaults leave a bare PageUp to the program (Shift+PageUp scrolls), so
+the key went out as `\x1b[5~` and a prompt did nothing with it. Whatever the user
+did to read back, the key was not doing it.
+
+PageUp and PageDown are bound here without a modifier, as "only when it can":
+over a shell with history they scroll it, and over a full-screen program's screen
+they go on to the program, which is where vim, less and a bastion's menu expect
+them. The bindings say which is which; no mode has to be inspected.
+
+That also retires the interim from 11-24 (the View menu's Scroll Screen items and
+the app-level shortcut): they sent the same page keys to the program, which is
+what happens anyway when the key is not the terminal's.
+
 ### A reconnect was two terminals on one stream (2026-12-07)
 
 Reported after a reconnect: the old history was gone and could not be scrolled to,

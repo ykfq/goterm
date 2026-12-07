@@ -96,13 +96,6 @@ type App struct {
 	// is kept, so showing it again restores what the user chose.
 	sidebarHidden bool
 
-	// menuWheelDown and menuWheelUp are the keys the wheel directions are bound
-	// to: the View menu's "Scroll Screen Down" / "Scroll Screen Up" and their
-	// accelerators. A program that takes the mouse never sees the terminal's own
-	// wheel as paging, so these are the keys a user can press; see wheel.go.
-	menuWheelDown ui.Key
-	menuWheelUp   ui.Key
-
 	// diary is the keepalive log file, when it could be opened (see openDiary).
 	diary *os.File
 	// markSrc is the window's title-bar icon, decoded once from the embedded
@@ -793,8 +786,10 @@ func (a *App) buildTerminal(t *Tab) bool {
 		Cursor: terminal.CursorBar,
 		// Pastes are cleaned of terminal control sequences and a multi-line
 		// paste asks first (see paste.go).
-		OnPaste:  func(d transfer.Data) bool { return a.pasteText(t, d) },
-		Keybinds: pasteKeybinds(),
+		OnPaste: func(d transfer.Data) bool { return a.pasteText(t, d) },
+		// Ctrl+Shift+V pastes, and PageUp/PageDown scroll the history when
+		// there is one (see paste_keys.go and scroll_keys.go).
+		Keybinds: append(pasteKeybinds(), scrollKeybinds()...),
 		CopyOnSelect: func() terminal.CopyOnSelect {
 			if a.prefs.CopyOnSelect {
 				return terminal.CopyOnSelectClipboard

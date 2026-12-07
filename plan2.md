@@ -182,6 +182,10 @@
   不压内置、长词优先、中途换表即生效）+ settings 解析/限幅/落盘往返测试。
 - （2026-11-20）`less` 高亮：`internal/highlight` 的 `colourSeen`；真实 `less -R` 抓包形状的
   测试、搜索反显只挡一行、vim 屏幕逐字节不变；破坏性验证去掉 `colourSeen` 即变红。
+- （2026-12-07）翻页键：`PageUp` / `PageDown` 现在**滚动历史**（无修饰键），历史滚到头或遇到全屏程序（alt screen，没有历史可滚）
+  时按键照旧交给程序——`Performable` 绑定，`TestPageUpScrollsTheHistory` / `TestPageUpReachesAFullScreenProgram` 钉住。
+  之前它们根本没绑到滚动：按下只是把 `\x1b[5~` 打进 shell，"看不见历史"里有一半是这个。11-24 那批"把滚轮做成 PageUp/PageDown 菜单项"
+  的过渡实现（`wheel.go` / `wheel_ui.go` / 菜单项 / app 级快捷键）随之删除：它只是把同样的按键再发一遍。
 - （2026-12-07）重连不再多出一个终端：`startTerminal` 原先**每次连接**都 `terminal.New`，重连时新建的那个被丢掉——
   但 `terminal.New` 一旦拿到 Conn 就立刻 `go t.read()`，而 Conn 就是那个 tab 的 screen。于是每重连一次，
   同一个会话上就多一个读者；两个读者轮流吞字节。实测（容器里加载真 libghostty-vt，旧代码）：首连 1 个读者，

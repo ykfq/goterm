@@ -37,17 +37,6 @@ func (a *App) view(c *ui.Context) {
 	if c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyB) {
 		a.toggleSidebar()
 	}
-	// PageUp / PageDown, the same two keys the View menu binds (see wheel.go):
-	// a program that takes the mouse gets no paging from the terminal's own
-	// wheel, so these are the keys that page its screen. The terminal has not
-	// bound them to anything of its own.
-	if a.menuWheelDown != 0 && c.Shortcut(0, a.menuWheelDown) {
-		a.pageScreen(+1)
-	}
-	if a.menuWheelUp != 0 && c.Shortcut(0, a.menuWheelUp) {
-		a.pageScreen(-1)
-	}
-
 	ui.Column(c).Fill().Children(func() {
 		a.titleBar(c)
 		ui.Row(c).Grow(1).Fill().AlignItems(ui.Stretch).Children(func() {

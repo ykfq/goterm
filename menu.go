@@ -46,10 +46,6 @@ func (a *App) menus() []appMenu {
 			{label: "Find in Terminal…", accel: "CmdOrCtrl+Shift+F", run: a.openFind},
 			{label: "File Panel", accel: "CmdOrCtrl+Shift+E", run: func() { a.toggleSFTP(a.current()) }},
 			{label: "Reset Terminal", accel: "CmdOrCtrl+Shift+K", run: func() { a.resetTerminal(a.current()) }},
-			// The wheel's two directions, for a program that took the mouse and
-			// never saw the terminal's wheel: one page key per press.
-			{label: "Scroll Screen Up", accel: "PageUp", run: func() { a.pageScreen(-1) }},
-			{label: "Scroll Screen Down", accel: "PageDown", run: func() { a.pageScreen(+1) }},
 			{label: "Next Tab", accel: "Ctrl+Tab", run: func() {
 				a.selectTab((a.active + 1) % max(len(a.tabs), 1))
 			}},
@@ -96,9 +92,6 @@ func (a *App) installMenu() {
 		}
 	}
 	mygo.App.SetMenu(mygo.NewMenu(items))
-	// The view answers the same keys while it has the focus, which is where a
-	// terminal keeps the keyboard; the menu's accelerator is for when it does not.
-	a.wheelShortcut(ui.KeyPageDown, ui.KeyPageUp)
 }
 
 // markMenu opens the same commands from the app's mark. The bar hides
