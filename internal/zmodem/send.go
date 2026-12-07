@@ -69,11 +69,17 @@ var _ = time.Second
 // is empty, and a ZEOF that contradicts the count it counted is a file rz
 // throws away.
 func (s *Sender) sendFile(r *Reader, f File, index, count, window int) error {
-	meta := make([]byte, 0, len(f.Name)+32)
+	meta := make([]byte, 0, len(f.Name)+48)
 	meta = append(meta, f.Name...)
 	meta = append(meta, 0)
-	meta = append(meta, fmt.Sprintf("600 %d 1 0 0 0", len(f.Data))...)
-	if _, err := s.Out.Write(hexHeader(ZFILE, meta)); err != nil {
+	// "<length> <mtime> <mode> <serial> <files left> <bytes left>", which is the
+	// order lrzsz parses; a NUL ends the list.
+	meta = append(meta, fmt.Sprintf("%d %d 100644 0 %d %d", len(f.Data), time.Now().Unix(), count-index-1, 0)...)
+	meta = append(meta, 0)
+	// The file's descriptor travels as a data subpacket behind a binary header,
+	// which is how lrzsz sends and reads it: a hex header carries four argument
+	// bytes, and a name does not fit in four.
+	if err := s.sendWindow(ZFILE, 0, meta, ZCRCW); err != nil {
 		return err
 	}
 	pos, err := s.wantPosition(r, f)
@@ -143,7 +149,7 @@ func (s *Sender) wantPosition(r *Reader, f File) (uint32, error) {
 			return frame.Offset, nil
 		case ZSKIP:
 			return 0, errSkipped
-		case ZNAK, ZNAK2:
+		case ZNAK2:
 			// Announce again: lrzsz does this after a header it could not read.
 			if _, err := s.Out.Write(hexHeader(ZFILE, append(append([]byte{}, f.Name...), 0))); err != nil {
 				return 0, err
@@ -213,7 +219,7 @@ func (s *Sender) waitWindow(r *Reader, off uint32, data []byte, kind byte) error
 		switch frame.Type {
 		case ZCRCR, ZACK, ZCRC:
 			return nil
-		case ZNAK, ZNAK2:
+		case ZNAK2:
 			if tried {
 				return errors.New("zmodem: the peer rejected the data")
 			}

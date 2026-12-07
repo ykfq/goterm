@@ -687,6 +687,42 @@ the state it fixes.
 and pins the absence of the clear sequences; `TestResetTerminalIsACommandWithAKey`
 keeps the command in the View menu.
 
+### Our ZMODEM only spoke to itself (2026-12-07)
+
+Reported: choosing the folder for `sz`, or the files for `rz`, started nothing —
+no bytes moved and no progress appeared.
+
+The dialogs were fine by then. The protocol was not. Every test drove our sender
+against our receiver, or against fakes written from the same reading of ZMODEM,
+and that reading was wrong in nine places — consistently on both sides, which is
+why nothing failed:
+
+- frame type numbers: ZFILE was 2, ZDATA 3, ZEOF 4 (lrzsz: 4, 10, 11), so a real
+  sz's ZFILE arrived as our ZEOF and the transfer ended before it began;
+- a ZRINIT with six argument bytes, where the wire has four;
+- header words written big endian, so "8 bytes" arrived as 134217728;
+- header checksums that left out the frame type, and subpacket checksums that
+  left out the kind byte that ends them;
+- a ZFILE whose name rode in a hex header, which cannot hold more than four
+  argument bytes;
+- a ZFIN written as type and checksum only;
+- a ZCRCW window that neither ended the frame nor sent the ZACK the sender waits
+  for;
+- subpackets read after frames that have none, so the last frame of a file was
+  never parsed;
+- header-only frames read with a payload reader that blocks.
+
+None of that is visible without a peer that disagrees. A pty from `script(1)`
+with the host's lrzsz 0.12.20 on the other end is that peer, and both directions
+now transfer: the tests are in real_lrzsz_test.go and skip where lrzsz is not
+installed, which is every CI image — so they are a check to run on a machine
+that has the real thing, not the gate.
+
+The progress bar came with it. A transfer used to block the terminal's reads
+while it ran, so the bar it drew was never shown; the relay now keeps flowing
+during a transfer (protocol bytes still do not) and draws the same line trzsz
+draws: the file, a bar of blocks, percentage, bytes, speed and the time left.
+
 ### sz asked for files it was about to send (2026-12-07)
 
 Reported: `sz file` opened a file-open dialog instead of a folder dialog, and

@@ -5,15 +5,16 @@ import (
 	"testing"
 )
 
-// TestHeaderRoundTrip checks the frame shapes the two halves rely on.
+// TestHeaderRoundTrip checks the frame shapes the two halves rely on: a header
+// carries four argument bytes and comes back with them.
 func TestHeaderRoundTrip(t *testing.T) {
-	frame := hexHeader(ZRINIT, []byte{0, 0, 1, 0, 0, 1})
+	frame := hexHeader(ZRINIT, []byte{0, 0, 0, 3})
 	r := NewReader(bytes.NewReader(frame))
 	f, err := r.Next()
 	if err != nil {
 		t.Fatalf("next: %v", err)
 	}
-	if f.Type != ZRINIT || len(f.Args) != 6 || f.Args[2] != 1 {
+	if f.Type != ZRINIT || len(f.Args) != 4 || f.Args[3] != 3 {
 		t.Fatalf("got type=%d args=% X", f.Type, f.Args)
 	}
 }

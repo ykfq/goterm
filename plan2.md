@@ -182,6 +182,16 @@
   不压内置、长词优先、中途换表即生效）+ settings 解析/限幅/落盘往返测试。
 - （2026-11-20）`less` 高亮：`internal/highlight` 的 `colourSeen`；真实 `less -R` 抓包形状的
   测试、搜索反显只挡一行、vim 屏幕逐字节不变；破坏性验证去掉 `colourSeen` 即变红。
+- （2026-12-07）lrzsz 传输能真正跑起来了。之前"选完目录/文件没反应"，不是对话框的问题，是**我们的 ZMODEM 与真 lrzsz 根本不是同一种语言**——
+  所有测试都用我们自己的收发对打，两边错得一致，所以一直绿。用 pty（`script`）把真 lrzsz 0.12.20 拉到对面后，逐个对出来：
+  ① 帧类型编号整套错：`ZFILE=2`（应 4）、`ZDATA=3`（应 10）、`ZEOF=4`（应 11）、`ZSKIP=10`（应 5）、`ZABORT=13`（应 7）、`ZCRC=22`（应 13），
+  真 `sz` 的 ZFILE 因此被我们当成 ZEOF。② `ZRINIT` 参数写了 6 字节，ZMODEM 头部固定 4。③ 头部字（偏移/ZEOF 计数）写成大端，真 lrzsz 用小端。
+  ④ 头部 CRC 漏了 type 字节。⑤ 子包 CRC 漏了结束符（`CRC16(data+"k")`）。⑥ ZFILE 的名字塞进 hex header（只能放 4 字节），真 lrzsz 读不懂。
+  ⑦ `hexHeader` 无参数时只写 type+CRC（6 位数字），ZFIN 被对面当坏帧丢掉。⑧ ZCRCW 窗口不收尾、也不回 ZACK。
+  ⑨ ZFIN/ZEOF/ZACK 这类无载荷帧后面还去读子包，读不到就永久等。
+  全部修完后 `TestRealSZDownloadsToTheChosenFolder` / `TestRealRZTakesAnUpload` 用真 lrzsz 双向跑通（没装 lrzsz/script 的机器自动 skip）。
+- （2026-12-07）lrzsz 进度条按 trzsz 的样式画：`(1/2) <- file [██████░░░░] 45% | 1.2 MB/2.7 MB | 1.1 MB/s | 00:07 ETA`，
+  传输中终端**不再停读**（协议字节仍旧不进屏幕，只放行进度），画之前隐光标、收尾恢复。
 - （2026-12-07）lrzsz 的 `sz` 不再是"打开"对话框、取消也不再卡死。两处都是对着**真 lrzsz 0.12.20** 查出来的：
   ① 方向判断用 `len(Args) > 0` 认 `rz`，但真 `sz` 的开场 ZRQINIT **带 4 个 0 参数**（`**\x18B00000000000000`，pty 抓包），
   于是 `sz` 被当成上传，弹的是"打开文件"的那个框。现在按"有没有非零参数"判断（`Frame.Bare()`），

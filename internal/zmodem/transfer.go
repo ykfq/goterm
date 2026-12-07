@@ -307,14 +307,19 @@ func (rcv *Receiver) acceptFile(r *Reader, f *Frame) ([]string, error) {
 	}
 }
 
-// rinitArgs is close enough to lrzsz's ZRINIT: no CAN, a 1 KiB receive
-// buffer, and a 1 KiB frame length.
-func rinitArgs() []byte { return []byte{0, 0, 1, 0, 0, 1} }
+// rinitArgs is the ZRINIT a receiver sends: lrzsz's own, byte for byte, which
+// is CANFDX | CANOVIO | CANFC32 and a buffer the peer may fill.
+//
+// It has to be four bytes — a ZMODEM header carries four — and six were sent
+// here for a year. Nothing noticed, because this package's own parser reads the
+// digits up to the CR and checks a CRC over whatever it read: our ZRINIT was
+// self-consistent and a real lrzsz answered every one with ZNAK, so an `sz`
+// download never started and the dialog's answer went nowhere. The bytes are
+// taken from a real `rz` on this host.
+func rinitArgs() []byte { return []byte{0x00, 0x00, 0x00, 0x03} }
 
-// rzRinitArgs answers a peer that announced itself: the same flags, with the
-// "this side is the receiver" bit lrzsz looks for. Without it a peer that also
-// sent a bare ZRQINIT cannot tell us from another `sz` and both sides wait.
-func rzRinitArgs() []byte { return []byte{0, 1, 1, 0, 0, 1} }
+// rzRinitArgs is the same header when it answers a peer that announced itself.
+func rzRinitArgs() []byte { return rinitArgs() }
 
 // splitNames splits a ZFILE argument string into the names it carries. The
 // name runs up to the first NUL; everything after it is lrzsz's metadata.
@@ -353,7 +358,10 @@ func declaredSize(args []byte) int64 {
 	if len(fields) < 2 {
 		return 0
 	}
-	n, err := strconv.ParseInt(fields[1], 10, 64)
+	// lrzsz's ZFILE data is "<name>\0<length> <mtime> <mode> ...", so the
+	// first field is the length. The second is a timestamp, and reading it as a
+	// size made every file "ended at 8 of 134217728 bytes".
+	n, err := strconv.ParseInt(fields[0], 10, 64)
 	if err != nil || n < 0 {
 		return 0
 	}

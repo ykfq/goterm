@@ -17,9 +17,19 @@ const hexChars = "0123456789abcdef"
 // hexHeader renders PAD PAD ZDLE B <type, args, CRC as hex> CR LF. The
 // checksum covers the type and the arguments.
 func hexHeader(typ byte, args []byte) []byte {
-	body := make([]byte, 0, 1+len(args))
+	// A header carries exactly four argument bytes, zero when it has nothing to
+	// say. Sending the bare type and a checksum — six digits — is a header a
+	// real peer reads as type plus the start of its arguments, and the rest of
+	// the session after it is noise.
+	if len(args) > 4 {
+		args = args[:4]
+	}
+	body := make([]byte, 0, 5)
 	body = append(body, typ)
 	body = append(body, args...)
+	for len(body) < 5 {
+		body = append(body, 0)
+	}
 	crc := CRC16(body)
 	digits := make([]byte, 0, 2*len(body)+4)
 	for _, b := range body {
@@ -38,9 +48,9 @@ func hexHeader(typ byte, args []byte) []byte {
 	return out
 }
 
-// offsetBytes is a header word as lrzsz writes it: four bytes, big endian.
+// offsetBytes is a header word as lrzsz writes it: four bytes, little endian.
 func offsetBytes(off uint32) []byte {
-	return []byte{byte(off >> 24), byte(off >> 16), byte(off >> 8), byte(off)}
+	return []byte{byte(off), byte(off >> 8), byte(off >> 16), byte(off >> 24)}
 }
 
 // readOffset is the same word coming the other way.
@@ -48,7 +58,9 @@ func readOffset(b []byte) uint32 {
 	if len(b) < 4 {
 		return 0
 	}
-	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+	// lrzsz's header word is little endian: the ZEOF that says "8 bytes" came
+	// through as 08 00 00 00, and read big endian it is 134217728.
+	return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24
 }
 
 // dataFrame renders one binary data frame in the form lrzsz writes:
@@ -71,8 +83,11 @@ func readOffset(b []byte) uint32 {
 func dataFrame(typ byte, offset uint32, data []byte, kind byte) []byte {
 	word := escapeForCRC(offsetBytes(offset))
 	body := escapeForCRC(data)
-	headCRC := CRC16(offsetBytes(offset))
-	dataCRC := CRC16(data)
+	// Both checksums sign more than the bytes they run over: the header's
+	// covers the frame type, and the data's covers the kind byte that ends it.
+	// Over the bytes alone, a real rz read every window as damaged.
+	headCRC := CRC16(append([]byte{typ}, offsetBytes(offset)...))
+	dataCRC := CRC16(append(append([]byte{}, data...), kind))
 
 	out := make([]byte, 0, len(word)+len(body)+20)
 	out = append(out, ZPAD, ZDLE, ZBIN, typ)

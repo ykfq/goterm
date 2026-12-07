@@ -18,24 +18,28 @@ const (
 	ZHEX   = 'B'
 	ZBIN   = 'A'
 	ZBIN32 = 'C'
-	ZNAK   = 0x15
-	ZACK   = 6
 )
 
-// Header and frame types, numbered as lrzsz numbers them.
+// Header and frame types, numbered as lrzsz numbers them. The numbers are the
+// protocol, not a private convention: a wrong one is a peer that never
+// recognises the frame, which is what a real `sz` did while these read
+// ZFILE=2, ZDATA=3, ZEOF=4.
 const (
 	ZRQINIT = 0
 	ZRINIT  = 1
-	ZFILE   = 2
-	ZDATA   = 3
-	ZEOF    = 4
+	ZSINIT  = 2
+	ZACK    = 3
+	ZFILE   = 4
+	ZSKIP   = 5
+	ZNAK2   = 6
+	ZABORT  = 7
 	ZFIN    = 8
 	ZRPOS   = 9
-	ZSKIP   = 10
-	ZNAK2   = 12
-	ZABORT  = 13
-	ZCLOSE  = 21
-	ZCRC    = 22
+	ZDATA   = 10
+	ZEOF    = 11
+	ZFERR   = 12
+	ZCRC    = 13
+	ZCLOSE  = 22
 )
 
 // Datasubframe types. The trailer of a data subframe says what the sender
@@ -318,9 +322,15 @@ func (r *Reader) tryFrame() (*Frame, error) {
 		if err != nil {
 			return nil, err
 		}
-		off, err := r.readHeaderOffset()
+		off, err := r.readHeaderOffset(typ)
 		if err != nil {
 			return nil, err
+		}
+		if !hasPayload(typ) {
+			// A ZFIN, ZEOF, ZACK or ZRPOS ends at its checksum. Reading
+			// subpackets after one waits for data the peer will never send,
+			// which is a receiver that stops one frame short of the end.
+			return &Frame{Type: typ, Offset: off}, nil
 		}
 		data, kind, err := r.subpackets()
 		if err != nil {
@@ -335,9 +345,12 @@ func (r *Reader) tryFrame() (*Frame, error) {
 		if err := r.skipCRC32(); err != nil {
 			return nil, err
 		}
-		off, err := r.readHeaderOffset()
+		off, err := r.readHeaderOffset(typ)
 		if err != nil {
 			return nil, err
+		}
+		if !hasPayload(typ) {
+			return &Frame{Type: typ, Offset: off}, nil
 		}
 		data, kind, err := r.subpackets32()
 		if err != nil {
@@ -434,12 +447,27 @@ func (r *Reader) subpackets() ([]byte, byte, error) {
 		if kind == ZCRCG {
 			return out, kind, nil
 		}
+		if kind == ZCRCW {
+			// The sender stops after this window until the ZACK; reading on
+			// for another subframe is what left a real sz waiting for ever.
+			return out, kind, nil
+		}
 	}
+}
+
+// hasPayload reports whether a frame is followed by data subpackets. The rest
+// of the protocol's frames are a header and its checksum, and nothing else.
+func hasPayload(typ byte) bool {
+	switch typ {
+	case ZFILE, ZDATA, ZSINIT:
+		return true
+	}
+	return false
 }
 
 // readHeaderOffset takes the four-byte header word that follows the type of a
 // binary frame, undoing the escapes it is transmitted with.
-func (r *Reader) readHeaderOffset() (uint32, error) {
+func (r *Reader) readHeaderOffset(typ byte) (uint32, error) {
 	word := make([]byte, 0, 4)
 	for len(word) < 4 {
 		b, err := r.readByte()
@@ -467,7 +495,11 @@ func (r *Reader) readHeaderOffset() (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	if got := CRC16(word); got != uint16(want)<<8|uint16(lo) {
+	// The checksum covers the frame type and the four argument bytes, which is
+	// what lrzsz signs; over the arguments alone it disagreed with every real
+	// peer while agreeing with our own.
+	signed := append([]byte{typ}, word...)
+	if got := CRC16(signed); got != uint16(want)<<8|uint16(lo) {
 		return 0, errDamagedFrame
 	}
 	return readOffset(word), nil
@@ -513,7 +545,7 @@ func (r *Reader) subpacket(crc32 bool) ([]byte, byte, error) {
 		}
 		switch typ {
 		case ZCRCE, ZCRCG, ZCRCQ, ZCRCW:
-			if err := r.checkCRC(raw, crc32); err != nil {
+			if err := r.checkCRC(raw, typ); err != nil {
 				return nil, 0, err
 			}
 			return raw, typ, nil
@@ -525,7 +557,7 @@ func (r *Reader) subpacket(crc32 bool) ([]byte, byte, error) {
 
 // checkCRC consumes the CRC that follows DLE <kind>, then the CR LF pair for
 // ZCRCE frames.
-func (r *Reader) checkCRC(data []byte, _ bool) error {
+func (r *Reader) checkCRC(data []byte, kind byte) error {
 	hi, err := r.readCRCByte()
 	if err != nil {
 		return err
@@ -535,7 +567,9 @@ func (r *Reader) checkCRC(data []byte, _ bool) error {
 		return err
 	}
 	want := uint16(hi)<<8 | uint16(lo)
-	if CRC16(data) != want {
+	// lrzsz signs the data together with the kind byte that closes it; over the
+	// data alone every window a real peer sent looked damaged.
+	if CRC16(append(append([]byte{}, data...), kind)) != want {
 		return errors.New("zmodem: frame CRC mismatch")
 	}
 	return nil
@@ -649,4 +683,13 @@ func (d *deadlineReader) Read(b []byte) (int, error) {
 	case <-time.After(d.timeout):
 		return 0, errTimeout
 	}
+}
+
+// CRC16Seeded is CRC16 from a chosen starting state, for the peers that seed it.
+func CRC16Seeded(data []byte, seed uint16) uint16 {
+	crc := seed
+	for _, b := range data {
+		crc = crc<<8 ^ crc16Table[byte(crc>>8)^b]
+	}
+	return crc
 }

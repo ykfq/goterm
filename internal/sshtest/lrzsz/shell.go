@@ -194,7 +194,9 @@ func strictData(r *zmodem.Reader, out io.Writer, size int64) ([]byte, error) {
 			}
 			data = append(data, f.Data...)
 			if f.Kind == zmodem.ZCRCQ || f.Kind == zmodem.ZCRCW {
-				out.Write(hexHdr(zmodem.ZCRC, strictOffset(uint32(zmodem.ZCRCR))))
+				// lrzsz acknowledges a waiting window with ZACK and the byte
+				// count in hand, not with a ZCRC probe.
+				out.Write(hexHdr(zmodem.ZACK, strictOffset(uint32(len(data)))))
 			}
 		case zmodem.ZABORT:
 			return nil, fmt.Errorf("strict rz: the sender aborted")
@@ -214,7 +216,9 @@ func strictDescriptor(args []byte) (string, int64) {
 	if len(fields) < 2 {
 		return name, 0
 	}
-	size, err := strconv.ParseInt(fields[1], 10, 64)
+	// lrzsz's descriptor is "<length> <mtime> <mode> <serial> <files> <bytes>";
+	// the length is the first field.
+	size, err := strconv.ParseInt(fields[0], 10, 64)
 	if err != nil {
 		return name, 0
 	}
@@ -238,6 +242,7 @@ func hexHdr(typ byte, word []byte) []byte {
 	return append(out, '\r', '\n')
 }
 
+// strictOffset is a header word as lrzsz writes it: four bytes, little endian.
 func strictOffset(v uint32) []byte {
-	return []byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}
+	return []byte{byte(v), byte(v >> 8), byte(v >> 16), byte(v >> 24)}
 }

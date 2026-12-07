@@ -14,15 +14,18 @@ func TestSplitNamesKeepsTheName(t *testing.T) {
 	}
 }
 
-// TestHexHeaderDecodesName checks the header survives a round trip with a NUL
-// in the middle, which is exactly the ZFILE shape.
-func TestHexHeaderDecodesName(t *testing.T) {
-	args := []byte("hello.txt\x000 0 0 0 0 0")
-	f, err := NewReader(bytes.NewReader(hexHeader(ZFILE, args))).Next()
+// TestZfileCarriesTheNameInItsPayload: the name travels in the frame's data
+// behind a binary header, which is the only place lrzsz looks for it.
+func TestZfileCarriesTheNameInItsPayload(t *testing.T) {
+	payload := []byte("hello.txt\x008 1700000000 100644 0 0 0\x00")
+	f, err := NewReader(bytes.NewReader(dataFrame(ZFILE, 0, payload, ZCRCW))).Next()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := splitNames(f.Args); len(got) != 1 || got[0] != "hello.txt" {
-		t.Fatalf("name = %q (args %q)", got, f.Args)
+	if f.Type != ZFILE {
+		t.Fatalf("type %d, want ZFILE", f.Type)
+	}
+	if got := splitNames(f.Data); len(got) != 1 || got[0] != "hello.txt" {
+		t.Fatalf("name = %q (payload %q)", got, f.Data)
 	}
 }

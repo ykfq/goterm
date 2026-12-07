@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -121,6 +122,13 @@ type lrzszPeer struct {
 
 	// progressLen is the last line drawn, for in-place redraw.
 	progressLen int
+	// barFile, barStart and barDone are the file the bar is showing and what it
+	// has moved since the bar appeared: the speed and the time left are read
+	// from them, not from the whole transfer.
+	barOn    bool
+	barFile  int
+	barStart time.Time
+	barDone  int64
 	// quiet runs until a canceled transfer's goodbye may still arrive. Taking
 	// over again inside that window would answer the dead session's ZFIN with a
 	// fresh file dialog.
@@ -377,22 +385,24 @@ func (p *lrzszPeer) pump() {
 // runs. The pump pauses on p.active, so this is the only reader then.
 func (p *lrzszPeer) session() io.Reader { return p.stream }
 
-// Read serves the terminal. While a transfer runs the terminal waits: the
-// protocol bytes belong to the peer, not to the screen.
+// Read serves the terminal. While a transfer runs the protocol bytes belong to
+// the peer, not to the screen — but the progress bar belongs to the screen, so
+// what the peer relays is served then too. Blocking here for the whole transfer
+// is a bar nobody sees.
 func (p *lrzszPeer) Read(b []byte) (int, error) {
 	for {
 		p.mu.Lock()
-		if !p.closed && !p.active && len(p.relay) == 0 {
-			ready := p.ready
-			p.mu.Unlock()
-			<-ready
-			continue
-		}
-		if !p.active && len(p.relay) > 0 {
+		if len(p.relay) > 0 {
 			n := copy(b, p.relay)
 			p.relay = p.relay[n:]
 			p.mu.Unlock()
 			return n, nil
+		}
+		if !p.closed && !p.active {
+			ready := p.ready
+			p.mu.Unlock()
+			<-ready
+			continue
 		}
 		if p.active {
 			done := p.done
@@ -635,17 +645,41 @@ func (w relayWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// progress draws one line in place, like the trzsz progress bar.
+// progress draws one line in place, the way trzsz draws its bar: the file, a
+// bar of blocks, and what is left of it — percentage, bytes, speed and the time
+// it should take. lrzsz has no bar of its own, so this is the same view the
+// other protocol gives.
 func (p *lrzszPeer) progress(arrow string) zmodem.Progress {
 	return func(name string, done, size int64, index, count int) {
+		p.mu.Lock()
+		if !p.barOn || p.barFile != index || p.barStart.IsZero() {
+			p.barOn = true
+			p.barFile = index
+			p.barStart = time.Now()
+			p.barDone = 0
+		}
+		start, from := p.barStart, p.barDone
+		p.barDone = done
+		p.mu.Unlock()
+
 		pct := 0
 		if size > 0 {
-			pct = int(done * 100 / size)
+			pct = int(math.Round(float64(done) * 100 / float64(size)))
 		}
-		line := fmt.Sprintf("%s %s %3d%% (%s/%s)", arrow, name, pct, humanSize(done), humanSize(size))
-		if len([]rune(line)) > 100 {
-			line = string([]rune(line)[:100])
+		if pct > 100 {
+			pct = 100
 		}
+		left := fmt.Sprintf("(%d/%d) %s%s", index+1, count, arrow, name)
+		right := fmt.Sprintf(" %3d%% | %s/%s", pct, humanSize(done), humanSize(size))
+		elapsed := time.Since(start)
+		if done > from && elapsed > 200*time.Millisecond {
+			perSec := float64(done-from) / elapsed.Seconds()
+			right += " | " + humanSize(int64(perSec)) + "/s"
+			if perSec > 1 && size > done {
+				right += " | " + clockTime(time.Duration(float64(size-done)/perSec*float64(time.Second))) + " ETA"
+			}
+		}
+		line := fitProgress(left, bar(pct, 20), right, 100)
 		p.mu.Lock()
 		erase := p.progressLen
 		p.progressLen = len([]rune(line))
@@ -654,15 +688,61 @@ func (p *lrzszPeer) progress(arrow string) zmodem.Progress {
 		if erase > p.progressLen {
 			pad = strings.Repeat(" ", erase-p.progressLen)
 		}
-		_, _ = io.WriteString(relayWriter{p}, "\r\x1b[K"+line+pad)
+		// The cursor has no place in a redrawn line; println puts it back.
+		_, _ = io.WriteString(relayWriter{p}, "\r\x1b[K\x1b[?25l"+line+pad)
 	}
 }
 
+// bar is a row of blocks, filled in proportion to pct.
+func bar(pct, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	filled := int(math.Round(float64(pct) * float64(width) / 100))
+	if filled > width {
+		filled = width
+	}
+	if filled < 0 {
+		filled = 0
+	}
+	return "[" + strings.Repeat("\u2588", filled) + strings.Repeat("\u2591", width-filled) + "]"
+}
+
+// fitProgress keeps the line inside the terminal: the name and its wording lose
+// their tail first, the numbers never do.
+func fitProgress(left, mid, right string, width int) string {
+	need := len([]rune(mid)) + len([]rune(right)) + 2
+	if room := width - need; room > 0 && len([]rune(left)) > room {
+		runes := []rune(left)
+		if room > 1 {
+			left = string(runes[:room-1]) + "\u2026"
+		} else {
+			left = ""
+		}
+	}
+	return left + " " + mid + right
+}
+
+// clockTime is a duration as minutes and seconds, as the bar shows it.
+func clockTime(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	secs := int(d.Round(time.Second) / time.Second)
+	return fmt.Sprintf("%02d:%02d", secs/60, secs%60)
+}
+
+// println closes a bar line and puts the cursor back.
 func (p *lrzszPeer) println(s string) {
-	_, _ = io.WriteString(relayWriter{p}, "\r\x1b[K"+s+"\r\n")
 	p.mu.Lock()
+	bar := p.barOn
+	p.barOn = false
 	p.progressLen = 0
 	p.mu.Unlock()
+	if bar {
+		s = "\x1b[?25h" + s
+	}
+	_, _ = io.WriteString(relayWriter{p}, "\r\x1b[K"+s+"\r\n")
 }
 
 func (p *lrzszPeer) notice(s string) {
