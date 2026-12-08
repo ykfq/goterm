@@ -129,3 +129,30 @@ func TestLrzszBarFailurePutsTheCursorBack(t *testing.T) {
 		t.Fatalf("a failed transfer leaves the cursor hidden: %q", line)
 	}
 }
+
+// TestTheBarReachesTheTerminalWhileTheTransferRuns: the bar is drawn during the
+// transfer, not after it. A reader parked until the transfer ends sees the bars
+// all at once at the end — and the final line has drawn over every one of them
+// by then, which is a transfer that looks like it never had a bar.
+func TestTheBarReachesTheTerminalWhileTheTransferRuns(t *testing.T) {
+	p := newLrzszPeer(&transferConn{})
+	p.active = true              // a transfer owns the session
+	p.done = make(chan struct{}) // and it is not over
+	got := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 8192)
+		n, _ := p.Read(buf)
+		got <- string(buf[:n])
+	}()
+	time.Sleep(30 * time.Millisecond) // let the reader park
+
+	p.progress("give.txt", 1, 2, 0, 1)
+	select {
+	case line := <-got:
+		if !strings.Contains(line, "give.txt") {
+			t.Fatalf("the reader got %q, want the bar", line)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the bar waited for the transfer to end: the screen shows nothing while it runs")
+	}
+}

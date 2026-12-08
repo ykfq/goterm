@@ -451,11 +451,18 @@ func TestTheBarSurvivesAGB18030Remote(t *testing.T) {
 	}
 	target := filepath.Join(downloads, "big.bin")
 	deadline := time.Now().Add(30 * time.Second)
+	barDuring := false
 	for time.Now().Before(deadline) {
+		if bytes.Contains(screen.Bytes(), []byte("\x1b[?25l")) {
+			barDuring = true
+		}
 		if st, err := os.Stat(target); err == nil && st.Size() == int64(len(payload)) {
 			break
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !barDuring {
+		t.Fatal("no bar reached the screen while the download was running")
 	}
 	time.Sleep(200 * time.Millisecond)
 	out := string(screen.Bytes())

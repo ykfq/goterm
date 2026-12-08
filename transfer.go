@@ -427,9 +427,16 @@ func (p *lrzszPeer) Read(b []byte) (int, error) {
 			continue
 		}
 		if p.active {
-			done := p.done
+			// A transfer owns the session, but not the terminal: the bar it
+			// draws lands in relay, and a reader parked on "the transfer is
+			// over" would see none of it until it was — and the final line has
+			// drawn over every bar by then.
+			done, ready := p.done, p.ready
 			p.mu.Unlock()
-			<-done
+			select {
+			case <-done:
+			case <-ready:
+			}
 			continue
 		}
 		err := p.err
