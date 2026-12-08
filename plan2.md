@@ -218,6 +218,15 @@
   根因是窗口只从**连接建立时间**起算：开着超过一个窗口就永远处于"已到期"，于是任何一次重新装填（改设置、传输结束）都会让**每个**会话立刻各发一次回车。
   另修 `!opts.On` 分支只听 `stop` 不听 `wake`，导致开关从关到开最多要等 5 秒才生效（与 `setNudge` 注释承诺相反）。
   `TestAFreshlyUsedSessionIsNotTypedInto`、`TestEachSessionKeepsItsOwnWindow` 钉住（两条在修复前都红）。
+- （2026-12-08）全项目审计（对照 AGENTS.md 的"最小完整改动"要求）：没有 TODO/FIXME/空实现，`gofmt`/`go vet`/全量测试干净。
+  修掉两处，都是"缺一块"而不是"重构"：
+  ① **一次性口令/密码提示的生产期数据竞争**：`askSecret`/`askOTP` 由**拨号协程**直接写 `a.prompt`，而窗口在 UI 线程读它。
+  现在按项目既有的 `a.post(...)` 把提示的发布放到 UI 线程（`submitPrompt`/`cancelPrompt` 本来就在 UI 线程），
+  `promptMu` 只保护"拨号协程 → 窗口"这一次交接，测试也从这条路读（`promptNow`）。
+  `go test -race -run TestReconnectOnATwoFactor…` 因此从红变绿。
+  ② 已知主机对话框只列了地址/类型/指纹，而记录里本来就有 `AddedAt`/`SeenAt`；补一行"trusted 日期 · last seen 时间"，
+  一条不认识的密钥在一列熟的里面就能看出来（README 里"beyond listing/forgetting"那半句）。滚动条内存的"改设置即时生效"
+  仍然做不到——终端插件只有读取/搜索，**没有** resize 接口，重建终端会丢历史，所以保持"对新标签/重连生效"并已在设置页写明。
 - （2026-12-08）传输完成后**没有文件清单**，只打印一句 `saved 1 file(s)`，传完还得自己去目录里找。按 trzsz 的输出补上：
   下载 `Saved 1 file/directory to <目录>` + 每个文件一行 `- 文件名`；上传 `Sent 1 file/directory to the remote's working directory`
   + 每个文件一行 `- 文件名`（`rz` 写在它的当前目录，而这个是**远端**的目录，本地拿不到，只能这样如实说）。

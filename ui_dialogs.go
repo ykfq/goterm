@@ -643,6 +643,12 @@ func (a *App) knownHostsDialog(c *ui.Context) {
 						ui.Column(c).Grow(1).Gap(2).Children(func() {
 							ui.Text(c, addr).FontSize(12).Bold()
 							ui.Text(c, r.Type+" · "+r.Fingerprint).FontSize(10).TextColor(c.Theme().TextMuted)
+							// When it was trusted and when it was last seen: the
+							// two things that make a key you do not recognise
+							// stand out in a list of ones you do.
+							ui.Text(c, "trusted "+r.AddedAt.Format("2006-01-02")+
+								" · last seen "+r.SeenAt.Format("2006-01-02 15:04")).
+								FontSize(10).TextColor(c.Theme().TextMuted)
 						})
 						if ui.Button(c, "Forget").Clicked() {
 							a.post(func() {

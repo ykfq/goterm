@@ -51,9 +51,11 @@ func TestReconnectOnATwoFactorHostAsksForAFreshCode(t *testing.T) {
 		t.Fatalf("the reconnect kept the expired code %q", tab.OV.TwoFactorCode)
 	}
 
+	// The prompt is published from the dial goroutine; read it the way anything
+	// off the UI thread has to.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if app.prompt != nil && app.prompt.Kind == promptOTP {
+		if p := app.promptNow(); p != nil && p.Kind == promptOTP {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)

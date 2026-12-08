@@ -81,7 +81,12 @@ type App struct {
 
 	editor HostEditor
 
-	prompt   *Prompt
+	prompt *Prompt
+	// promptMu guards the handoff of prompt from a dial goroutine to the window.
+	// Everything else reads and writes it on the UI thread, which the window
+	// loop already serializes; this pair is the one that crosses.
+	promptMu sync.Mutex
+
 	confirm  *Confirm
 	pasteAsk *PasteAsk
 	vault    *Vault
@@ -629,18 +634,15 @@ func (a *App) connectError(t *Tab, err error) {
 		}
 		a.failTab(t, err)
 	case errors.Is(err, hoststore.ErrPasswordRequired):
-		a.askSecret(t, promptPassword, proxy)
+		a.askSecret(t, promptPassword, proxy, "")
 	case errors.Is(err, sshx.ErrPassphraseRequired):
-		a.askSecret(t, promptPassphrase, proxy)
+		a.askSecret(t, promptPassphrase, proxy, "")
 	case isAuthFailure(err) && a.hostUsesPassword(t):
 		// A saved password can be wrong, and the SSH stack has no sentinel for
 		// that. Ask again, but stop after three refusals instead of looping.
 		t.AuthFailures++
 		if t.AuthFailures <= 3 {
-			a.askSecret(t, promptPassword, proxy)
-			if a.prompt != nil {
-				a.prompt.Err = authFailureText(t.AuthFailures)
-			}
+			a.askSecret(t, promptPassword, proxy, authFailureText(t.AuthFailures))
 			return
 		}
 		a.post(func() {

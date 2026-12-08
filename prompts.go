@@ -60,7 +60,10 @@ type PasteAsk struct {
 	Restore func()
 }
 
-func (a *App) askSecret(t *Tab, kind promptKind, proxy bool) {
+// askSecret opens the password prompt. The dial that asks for it runs in its own
+// goroutine while the window draws from the UI thread, so the prompt is
+// published there — the same handoff the failure path already makes.
+func (a *App) askSecret(t *Tab, kind promptKind, proxy bool, why string) {
 	target := t.Cfg.Target()
 	if target == "" && t.HostID != "" {
 		if h, ok := a.hosts.Get(t.HostID); ok {
@@ -81,18 +84,35 @@ func (a *App) askSecret(t *Tab, kind promptKind, proxy bool) {
 			where = t.Cfg.Proxy.Target()
 		}
 	}
-	a.prompt = &Prompt{
-		Open:         true,
-		Kind:         kind,
-		Tab:          t,
-		Proxy:        proxy,
-		Title:        what,
-		Hint:         where + " — not stored on disk unless you ask.",
-		Rememberable: true,
-	}
-	if a.win != nil {
-		a.win.Invalidate()
-	}
+	a.post(func() {
+		a.setPrompt(&Prompt{
+			Open:         true,
+			Kind:         kind,
+			Tab:          t,
+			Proxy:        proxy,
+			Title:        what,
+			Hint:         where + " — not stored on disk unless you ask.",
+			Rememberable: true,
+			Err:          why,
+		})
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+	})
+}
+
+// setPrompt publishes a prompt decided on the dial goroutine, and promptNow
+// reads it back for whoever is not the UI thread (a test, today).
+func (a *App) setPrompt(p *Prompt) {
+	a.promptMu.Lock()
+	a.prompt = p
+	a.promptMu.Unlock()
+}
+
+func (a *App) promptNow() *Prompt {
+	a.promptMu.Lock()
+	defer a.promptMu.Unlock()
+	return a.prompt
 }
 
 // otpMaxDigits bounds the one-time code field: 6 digits is the common case,
@@ -100,16 +120,18 @@ func (a *App) askSecret(t *Tab, kind promptKind, proxy bool) {
 const otpMaxDigits = 8
 
 func (a *App) askOTP(t *Tab, h hoststore.Host) {
-	a.prompt = &Prompt{
-		Open:  true,
-		Kind:  promptOTP,
-		Tab:   t,
-		Title: "One-time code",
-		Hint:  h.User + "@" + h.Host + " asks for a second factor (dynamic code).",
-	}
-	if a.win != nil {
-		a.win.Invalidate()
-	}
+	a.post(func() {
+		a.setPrompt(&Prompt{
+			Open:  true,
+			Kind:  promptOTP,
+			Tab:   t,
+			Title: "One-time code",
+			Hint:  h.User + "@" + h.Host + " asks for a second factor (dynamic code).",
+		})
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+	})
 }
 
 // submitPrompt applies the answer and retries the connection.
