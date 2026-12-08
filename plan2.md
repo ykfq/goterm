@@ -218,6 +218,10 @@
   根因是窗口只从**连接建立时间**起算：开着超过一个窗口就永远处于"已到期"，于是任何一次重新装填（改设置、传输结束）都会让**每个**会话立刻各发一次回车。
   另修 `!opts.On` 分支只听 `stop` 不听 `wake`，导致开关从关到开最多要等 5 秒才生效（与 `setNudge` 注释承诺相反）。
   `TestAFreshlyUsedSessionIsNotTypedInto`、`TestEachSessionKeepsItsOwnWindow` 钉住（两条在修复前都红）。
+- （2026-12-08）传输完成后**没有文件清单**，只打印一句 `saved 1 file(s)`，传完还得自己去目录里找。按 trzsz 的输出补上：
+  下载 `Saved 1 file/directory to <目录>` + 每个文件一行 `- 文件名`；上传 `Sent 1 file/directory to the remote's working directory`
+  + 每个文件一行 `- 文件名`（`rz` 写在它的当前目录，而这个是**远端**的目录，本地拿不到，只能这样如实说）。
+  文件多于一个时数字随之变化（`2 file/directory`）。`TestLrzszUpload` / `TestLrzszDownload` 与 GB18030 用例都断言了这两行。
 - （2026-12-08）进度条**在传输过程中仍然看不到**——真正的原因既不是版式也不是编码，而是**没人把它送到屏幕**：
   `lrzszPeer.Read` 在传输进行中只等 `<-done`（传输结束），而进度行是写进 `relay` 的；`relayWriter` 虽然 `signal()` 过，
   但那个等待根本没监听 `ready`。于是整场传输的进度行都攒在队里，结束时一次性放出来——而结束行 `\r\x1b[K…` 正好把最后一条擦掉，

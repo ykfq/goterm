@@ -693,7 +693,7 @@ func (p *lrzszPeer) send() error {
 		return p.receive()
 	}
 	if err == nil {
-		p.println("\x1b[36mlrzsz\x1b[0m upload complete")
+		p.saved("Sent", "the remote's working directory", fileNames(files))
 	}
 	return err
 }
@@ -726,7 +726,7 @@ func (p *lrzszPeer) receive() error {
 		OnNoise: p.relayNoise,
 	}).Receive()
 	if err == nil {
-		p.println(fmt.Sprintf("\x1b[36mlrzsz\x1b[0m saved %d file(s) to %s", len(saved), dir))
+		p.saved("Saved", dir, baseNames(saved))
 	}
 	if errors.Is(err, zmodem.ErrCanceled) && len(saved) == 0 {
 		// The peer gave up before it sent a file (sz cannot open one, say).
@@ -1015,6 +1015,48 @@ func (p *lrzszPeer) endBar() {
 	if on {
 		_, _ = io.WriteString(relayWriter{p}, "\x1b[?25h")
 	}
+}
+
+// saved prints what a finished transfer left behind, the way trzsz does:
+//
+//	Saved 1 file/directory to C:\PortableApps\goterm\downloads
+//	- vscode-server-linux-x64.tar.gz
+//
+// One line per file, because the point of it is finding the file afterwards.
+func (p *lrzszPeer) saved(verb, where string, names []string) {
+	switch len(names) {
+	case 0:
+		return
+	case 1:
+		p.println(fmt.Sprintf("\x1b[36mlrzsz\x1b[0m %s 1 file/directory to %s", verb, where))
+	default:
+		p.println(fmt.Sprintf("\x1b[36mlrzsz\x1b[0m %s %d file/directory to %s", verb, len(names), where))
+	}
+	for _, name := range names {
+		p.println("- " + name)
+	}
+}
+
+// fileNames is the names of the files an upload sent.
+func fileNames(files []zmodem.File) []string {
+	names := make([]string, 0, len(files))
+	for _, f := range files {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+// baseNames is the last element of each path, which is what a listing names.
+func baseNames(paths []string) []string {
+	names := make([]string, 0, len(paths))
+	for _, path := range paths {
+		name := filepath.Base(path)
+		if name == "." || name == string(filepath.Separator) || name == "" {
+			name = path
+		}
+		names = append(names, name)
+	}
+	return names
 }
 
 // println closes a bar line and puts the cursor back.

@@ -109,6 +109,11 @@ func TestLrzszUpload(t *testing.T) {
 		got, err := os.ReadFile(target)
 		if err == nil && bytes.Equal(got, payload) {
 			waitTransferEnd(t, sess)
+			time.Sleep(100 * time.Millisecond)
+			out := string(screen.Bytes())
+			if !strings.Contains(out, "Sent 1 file/directory") || !strings.Contains(out, "- upload.txt") {
+				t.Fatalf("the finished upload does not name the file: %q", lastBytes(out, 300))
+			}
 			return
 		}
 		if time.Since(lastReport) > 2*time.Second {
@@ -466,6 +471,9 @@ func TestTheBarSurvivesAGB18030Remote(t *testing.T) {
 	}
 	time.Sleep(200 * time.Millisecond)
 	out := string(screen.Bytes())
+	if !strings.Contains(out, "Saved 1 file/directory to "+downloads) || !strings.Contains(out, "- big.bin") {
+		t.Fatalf("the finished download does not list the file: %q", lastBytes(out, 300))
+	}
 	if !strings.Contains(out, "█") {
 		t.Fatalf("the bar never reached the screen intact: %q", lastBytes(out, 200))
 	}
