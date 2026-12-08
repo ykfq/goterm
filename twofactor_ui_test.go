@@ -55,6 +55,7 @@ func TestReconnectOnATwoFactorHostAsksForAFreshCode(t *testing.T) {
 	// off the UI thread has to.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
+		app.runQueue() // what the window loop would have run
 		if p := app.promptNow(); p != nil && p.Kind == promptOTP {
 			return
 		}

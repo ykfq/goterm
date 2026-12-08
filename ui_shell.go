@@ -16,6 +16,8 @@ import (
 // view is the window's content: sidebar beside tabs, terminal and status bar,
 // with every dialog layered over it.
 func (a *App) view(c *ui.Context) {
+	// Nothing runs before a frame that a background goroutine queued for it.
+	a.runQueue()
 	if a.status != "" {
 		c.Toast(a.status)
 		a.status = ""

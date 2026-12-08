@@ -63,6 +63,9 @@ type transferConn struct {
 	// typed is the line being typed, kept to recognise a submitted tsz.
 	typed []byte
 
+	// writeMu serializes writes to the session with its close.
+	writeMu sync.Mutex
+
 	closeOnce sync.Once
 }
 
@@ -83,9 +86,20 @@ type Chooser interface {
 // sessionIn is the filter's view of the remote PTY's input: the normal path
 // from typed bytes to the server. It is an io.WriteCloser so the filter can
 // close it on shutdown; closing only releases this adapter, not the session.
-type sessionIn struct{ sess *sshx.Session }
+// sessionIn is the session's input, as the filter and the transfer protocols
+// write it. mu, when there is one, is the connection's writer lock: closing the
+// session takes it too, so a close cannot land in the middle of a write (the
+// SSH channel's close and its write are not synchronized with each other).
+type sessionIn struct {
+	sess *sshx.Session
+	mu   *sync.Mutex
+}
 
 func (w sessionIn) Write(p []byte) (int, error) {
+	if w.mu != nil {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+	}
 	if err := w.sess.Write(p); err != nil {
 		return 0, err
 	}
@@ -216,7 +230,7 @@ func newTransferConn(s *sshx.Session, enc encode.Name, chooser Chooser) (*transf
 	// them. ZMODEM stays off in the library: it would run a local rz/sz we do
 	// not ship, and swallow the protocol when it is missing. The peer handles
 	// lrzsz in Go instead.
-	c.filter = trzsz.NewTrzszFilter(inR, outW, sessionIn{s}, raw, trzsz.TrzszOptions{
+	c.filter = trzsz.NewTrzszFilter(inR, outW, sessionIn{s, &c.writeMu}, raw, trzsz.TrzszOptions{
 		TerminalColumns: 100,
 	})
 	c.filter.SetTransferStateCallback(func(transferring bool) {
@@ -364,7 +378,12 @@ func (c *transferConn) Close() error {
 		_ = c.raw.Close()
 		_ = c.outW.Close()
 		c.peer.Close()
+		// The filter's goroutine can still be writing when its input closes, and
+		// closing an SSH channel is not synchronized with a write in flight:
+		// take the writer lock so the close waits for the write to finish.
+		c.writeMu.Lock()
 		err = c.sess.Close()
+		c.writeMu.Unlock()
 	})
 	return err
 }
@@ -580,7 +599,7 @@ func (p *lrzszPeer) failed(err error) {
 	if path, werr := p.writeTrace(err); werr == nil {
 		p.println("\x1b[2mlrzsz: the exchange is in " + path + "\x1b[0m")
 	}
-	_, _ = sessionIn{p.c.sess}.Write(zmodem.Cancel())
+	_, _ = sessionIn{p.c.sess, &p.c.writeMu}.Write(zmodem.Cancel())
 	p.mu.Lock()
 	p.quiet = time.Now().Add(failedQuiet)
 	p.mu.Unlock()
@@ -683,7 +702,7 @@ func (p *lrzszPeer) send() error {
 	p.println(fmt.Sprintf("\x1b[36mlrzsz\x1b[0m sending %d file(s)", len(files)))
 	err = (&zmodem.Sender{
 		In:    p.stream,
-		Out:   sessionIn{p.c.sess},
+		Out:   sessionIn{p.c.sess, &p.c.writeMu},
 		On:    p.progress,
 		Trace: p.traceLine,
 	}).SendAfterAsk(files)
@@ -720,7 +739,7 @@ func (p *lrzszPeer) receive() error {
 	p.mu.Unlock()
 	saved, err := (&zmodem.Receiver{
 		In:      p.stream,
-		Out:     sessionIn{p.c.sess},
+		Out:     sessionIn{p.c.sess, &p.c.writeMu},
 		Dir:     dir,
 		On:      p.progress,
 		OnNoise: p.relayNoise,
@@ -766,7 +785,7 @@ func (p *lrzszPeer) abort() {
 	p.mu.Lock()
 	p.quiet = time.Now().Add(settleQuiet)
 	p.mu.Unlock()
-	_, _ = sessionIn{p.c.sess}.Write(zmodem.Cancel())
+	_, _ = sessionIn{p.c.sess, &p.c.writeMu}.Write(zmodem.Cancel())
 }
 
 func (p *lrzszPeer) quietAt() time.Time {

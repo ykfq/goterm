@@ -82,6 +82,11 @@ type App struct {
 	editor HostEditor
 
 	prompt *Prompt
+	// queueMu guards the work queued for the window loop when there is no window
+	// to run it (tests): see post and runQueue.
+	queueMu sync.Mutex
+	queue   []func()
+
 	// promptMu guards the handoff of prompt from a dial goroutine to the window.
 	// Everything else reads and writes it on the UI thread, which the window
 	// loop already serializes; this pair is the one that crosses.
@@ -282,11 +287,35 @@ func NewApp() (*App, error) {
 // post runs fn on the UI thread when there is a window, and directly before
 // one exists (which is only during start-up).
 func (a *App) post(fn func()) {
-	if a.win == nil {
-		fn()
+	if a.win != nil {
+		a.win.Update(fn)
 		return
 	}
-	a.win.Update(fn)
+	// No window: a test is driving this app. Queue the work and let the next
+	// frame run it on the frame's goroutine, which is what the window loop does
+	// with it in a real run. Running it here instead would put a dial goroutine
+	// inside state the frame is drawing — the race the detector kept reporting.
+	a.queueMu.Lock()
+	a.queue = append(a.queue, fn)
+	a.queueMu.Unlock()
+}
+
+// runQueue runs what the window loop would have run, on the caller's goroutine.
+// A frame calls it, so a post's effect is visible in the next frame a test
+// builds, and only ever from one goroutine at a time.
+func (a *App) runQueue() {
+	for {
+		a.queueMu.Lock()
+		queued := a.queue
+		a.queue = nil
+		a.queueMu.Unlock()
+		if len(queued) == 0 {
+			return
+		}
+		for _, fn := range queued {
+			fn()
+		}
+	}
 }
 
 // Open creates the main window and the menu.

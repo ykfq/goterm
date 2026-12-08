@@ -218,6 +218,13 @@
   根因是窗口只从**连接建立时间**起算：开着超过一个窗口就永远处于"已到期"，于是任何一次重新装填（改设置、传输结束）都会让**每个**会话立刻各发一次回车。
   另修 `!opts.On` 分支只听 `stop` 不听 `wake`，导致开关从关到开最多要等 5 秒才生效（与 `setNudge` 注释承诺相反）。
   `TestAFreshlyUsedSessionIsNotTypedInto`、`TestEachSessionKeepsItsOwnWindow` 钉住（两条在修复前都红）。
+- （2026-12-08）让测试跑"真正的 UI 循环"：没有窗口时 `post` 不再**内联执行**，而是排队，由下一次 `view()`（也就是测试里的
+  `tt.Frame()`）在这个协程上一次性排空——这正是窗口循环在生产里的语义。于是"后台协程写、窗口读"在测试里也不再是竞态，
+  `-race` 才第一次有意义：根包从 **10 处 data race、2 个用例失败** 变成**连跑三轮 0 race 0 失败**。
+  只改了一个用例（重连取验证码那条要在轮询里 `runQueue()`）；其余测试本来就走帧，语义不变。
+  同时修掉 `-race` 背后最后一处真问题：`transferConn.Close` 关会话时，trzsz 的过滤协程可能正在写同一个 SSH channel
+  （`x/crypto/ssh` 的 `CloseWrite` 与 `WriteExtended` 不同步，报在第三方代码里）。给 `sessionIn` 加一把与关闭共用的写锁，
+  关闭前先等在手的那次写完成。原来那个偶发的 `TestDroppingFilesOnThePanelUploadsThem` 连跑 10 次全过。
 - （2026-12-08）全项目审计（对照 AGENTS.md 的"最小完整改动"要求）：没有 TODO/FIXME/空实现，`gofmt`/`go vet`/全量测试干净。
   修掉两处，都是"缺一块"而不是"重构"：
   ① **一次性口令/密码提示的生产期数据竞争**：`askSecret`/`askOTP` 由**拨号协程**直接写 `a.prompt`，而窗口在 UI 线程读它。
