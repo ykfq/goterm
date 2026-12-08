@@ -91,20 +91,11 @@ func dataFrame(typ byte, offset uint32, data []byte, kind byte) []byte {
 // reads no other shape: a frame per subpacket, each waiting for its own ack,
 // was answered with "ZRPOS: start again" until the sender gave up.
 func chunkedFrame(typ byte, offset uint32, data []byte, kind byte, maxSub int) []byte {
-	word := escapeForCRC(offsetBytes(offset))
-	// Both checksums sign more than the bytes they run over: the header's
-	// covers the frame type, and the data's covers the kind byte that ends it.
-	// Over the bytes alone, a real rz read every window as damaged.
-	headCRC := CRC16(append([]byte{typ}, offsetBytes(offset)...))
-
 	out := make([]byte, 0, len(data)+32)
-	out = append(out, ZPAD, ZDLE, ZBIN, typ)
-	out = append(out, word...)
-	out = append(out, byte(headCRC>>8), byte(headCRC))
+	out = append(out, dataHeader(typ, offset)...)
 	if maxSub <= 0 || len(data) <= maxSub {
-		out = append(out, escapeForCRC(data)...)
-		dataCRC := CRC16(append(append([]byte{}, data...), kind))
-		out = append(out, ZDLE, kind, byte(dataCRC>>8), byte(dataCRC), '\r', '\n')
+		out = append(out, subpacket(data, kind)...)
+		out = append(out, '\r', '\n')
 		return out
 	}
 	for at := 0; at < len(data); at += maxSub {
@@ -116,11 +107,31 @@ func chunkedFrame(typ byte, offset uint32, data []byte, kind byte, maxSub int) [
 		if end == len(data) {
 			k = kind
 		}
-		out = append(out, escapeForCRC(data[at:end])...)
-		dataCRC := CRC16(append(append([]byte{}, data[at:end]...), k))
-		out = append(out, ZDLE, k, byte(dataCRC>>8), byte(dataCRC))
+		out = append(out, subpacket(data[at:end], k)...)
 	}
 	out = append(out, '\r', '\n')
+	return out
+}
+
+// dataHeader opens a ZBIN data frame: the offset the bytes start at, signed
+// together with the frame type.
+func dataHeader(typ byte, offset uint32) []byte {
+	headCRC := CRC16(append([]byte{typ}, offsetBytes(offset)...))
+	out := make([]byte, 0, 11)
+	out = append(out, ZPAD, ZDLE, ZBIN, typ)
+	out = append(out, escapeForCRC(offsetBytes(offset))...)
+	out = append(out, byte(headCRC>>8), byte(headCRC))
+	return out
+}
+
+// subpacket is one run of data inside a frame: escaped bytes, then the kind
+// that says whether the frame goes on, and a checksum over both — the checksum
+// lrzsz signs the kind byte with, not the bytes alone.
+func subpacket(data []byte, kind byte) []byte {
+	crc := CRC16(append(append([]byte{}, data...), kind))
+	out := make([]byte, 0, len(data)+6)
+	out = append(out, escapeForCRC(data)...)
+	out = append(out, ZDLE, kind, byte(crc>>8), byte(crc))
 	return out
 }
 

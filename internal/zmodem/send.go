@@ -180,11 +180,28 @@ func (s *Sender) stream(r *Reader, f File, index, count int, from uint32) error 
 		from = uint32(size)
 	}
 	off := int(from)
-	if err := s.sendWindow(ZDATA, uint32(off), f.Data[off:], ZCRCE); err != nil {
+	// The bytes are one frame, but they are written a subpacket at a time: a
+	// frame of a whole file handed to one Write would show the bar at 0% and
+	// then at 100%, and a 200 MB upload deserves better than two readings.
+	if _, err := s.Out.Write(dataHeader(ZDATA, uint32(off))); err != nil {
 		return err
 	}
-	s.On(f.Name, size, size, index+1, count)
-	return nil
+	for at := off; at < len(f.Data); at += lrzszWindow {
+		end := at + lrzszWindow
+		if end > len(f.Data) {
+			end = len(f.Data)
+		}
+		kind := byte(ZCRCG)
+		if end == len(f.Data) {
+			kind = ZCRCE
+		}
+		if _, err := s.Out.Write(subpacket(f.Data[at:end], kind)); err != nil {
+			return err
+		}
+		s.On(f.Name, int64(end), size, index+1, count)
+	}
+	_, err := s.Out.Write([]byte{'\r', '\n'})
+	return err
 }
 
 // sendWindow writes one frame, cut into subpackets of the size lrzsz writes.
