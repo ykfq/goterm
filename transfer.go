@@ -48,6 +48,7 @@ type transferConn struct {
 
 	peer   *lrzszPeer
 	dec    *decodingReader
+	enc    encode.Name
 	hl     *highlight.Reader
 	filter *trzsz.TrzszFilter
 
@@ -140,6 +141,9 @@ type lrzszPeer struct {
 	// over again inside that window would answer the dead session's ZFIN with a
 	// fresh file dialog.
 	quiet time.Time
+	// noise counts what this transfer relayed of the peer's text, against
+	// maxNoise.
+	noise int
 	// trace is what the last transfer said to its peer and heard back, kept in
 	// case it fails: on someone else's server the bytes are the only evidence.
 	trace []string
@@ -175,6 +179,7 @@ func newTransferConn(s *sshx.Session, enc encode.Name, chooser Chooser) (*transf
 		outR:    outR,
 		outW:    outW,
 		chooser: chooser,
+		enc:     enc,
 	}
 	// tsz is asked the same folder question sz asks. The question is asked on
 	// the way *out* of the terminal — the Enter that submits a `tsz ...` line
@@ -462,6 +467,22 @@ func (p *lrzszPeer) feed(chunk []byte) bool {
 	p.carry = nil
 	p.mu.Unlock()
 
+	// A finished transfer's goodbye is two letters, not output: sz answers a
+	// farewell with "OO", and printed it sat right in front of the prompt.
+	if time.Now().Before(p.quietAt()) {
+		switch {
+		case len(joined) >= 2 && joined[0] == 'O' && joined[1] == 'O':
+			joined = joined[2:]
+		case len(joined) == 1 && joined[0] == 'O':
+			// Half of it: hold the letter until the next chunk says whether the
+			// other half is there.
+			p.mu.Lock()
+			p.carry = []byte{'O'}
+			p.mu.Unlock()
+			return false
+		}
+	}
+
 	at := zmodem.Scan(joined)
 	if at < 0 {
 		keep := zmodem.PrefixLen(joined)
@@ -687,9 +708,23 @@ func (p *lrzszPeer) receive() error {
 		p.notice("no folder chosen")
 		return zmodem.ErrCanceled
 	}
-	saved, err := (&zmodem.Receiver{In: p.stream, Out: sessionIn{p.c.sess}, Dir: dir, On: p.progress}).Receive()
+	p.mu.Lock()
+	p.noise = 0
+	p.mu.Unlock()
+	saved, err := (&zmodem.Receiver{
+		In:      p.stream,
+		Out:     sessionIn{p.c.sess},
+		Dir:     dir,
+		On:      p.progress,
+		OnNoise: p.relayNoise,
+	}).Receive()
 	if err == nil {
 		p.println(fmt.Sprintf("\x1b[36mlrzsz\x1b[0m saved %d file(s) to %s", len(saved), dir))
+	}
+	if errors.Is(err, zmodem.ErrCanceled) && len(saved) == 0 {
+		// The peer gave up before it sent a file (sz cannot open one, say).
+		// Silent here, the screen keeps the prompt and nothing else.
+		p.println("\x1b[36mlrzsz\x1b[0m canceled")
 	}
 	return err
 }
@@ -801,8 +836,12 @@ func (p *lrzszPeer) progress(name string, done, size int64, index, count int) {
 		pad = strings.Repeat(" ", erase-p.progressLen)
 	}
 	// The cursor has no place in a redrawn line, and the line must not wrap;
-	// println puts the cursor back.
-	_, _ = io.WriteString(relayWriter{p}, "\r\x1b[K\x1b[?25l\x1b[?7l"+line+pad+"\x1b[?7h")
+	// println puts the cursor back. The text is this program's own, so it is
+	// encoded for the remote: it reaches the terminal through the decoder, and
+	// a bar written as UTF-8 arrives as CJK soup on a GB18030 session — which
+	// looks exactly like a transfer with no bar at all.
+	_, _ = io.WriteString(encode.Writer(relayWriter{p}, p.c.enc),
+		"\r\x1b[K\x1b[?25l\x1b[?7l"+line+pad+"\x1b[?7h")
 }
 
 // columns is the width a bar line may use.
@@ -935,6 +974,26 @@ func trzszEta(d time.Duration) string {
 		return fmt.Sprintf("%02d:%02d:%02d", secs/3600, secs/60%60, secs%60)
 	}
 	return fmt.Sprintf("%02d:%02d", secs/60, secs%60)
+}
+
+// maxNoise bounds what a transfer relays of the peer's non-protocol text.
+const maxNoise = 4096
+
+// relayNoise shows what the peer said outside the protocol: a peer that gives up
+// says why ("sz: cannot open ...") before its cancel, and that sentence is the
+// only explanation the user gets.
+func (p *lrzszPeer) relayNoise(b []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.noise >= maxNoise || len(b) == 0 {
+		return
+	}
+	if room := maxNoise - p.noise; len(b) > room {
+		b = b[:room]
+	}
+	p.noise += len(b)
+	p.relay = append(p.relay, b...)
+	p.signal()
 }
 
 // endBar puts the cursor back when a bar is still on the screen. The transfer's

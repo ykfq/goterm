@@ -59,6 +59,18 @@ func Parse(s string) Name {
 	}
 }
 
+// Writer converts local UTF-8 to the remote's encoding. Text this program
+// generates travels the same path as the remote's output — through the decoder
+// on the way to the terminal — so it has to be in the remote's charset or a
+// progress bar's blocks arrive as CJK soup on a GB18030 session.
+func Writer(w io.Writer, n Name) io.Writer {
+	enc := encodingOf(n)
+	if enc == nil {
+		return w
+	}
+	return transform.NewWriter(w, enc.NewEncoder())
+}
+
 // Reader wraps r so its bytes read as UTF-8. Invalid sequences become U+FFFD,
 // as a browser's TextDecoder does, and never swallow the following bytes.
 func Reader(r io.Reader, n Name) io.Reader {

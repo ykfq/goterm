@@ -228,6 +228,9 @@ type Receiver struct {
 	Out io.Writer
 	Dir string
 	On  Progress
+	// OnNoise, when set, receives what the peer said outside the protocol — its
+	// message about a file it could not open, usually.
+	OnNoise func(b []byte)
 }
 
 // Receive runs one rz session and returns the names it saved. The caller has
@@ -239,6 +242,7 @@ func (rcv *Receiver) Receive() ([]string, error) {
 		rcv.On = noProgress
 	}
 	r := NewReader(rcv.In)
+	r.OnNoise = rcv.OnNoise
 	var saved []string
 	// Answer the announcement that opened the transfer: the peer is waiting for
 	// a ZRINIT before it names the first file.

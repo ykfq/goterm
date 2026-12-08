@@ -116,6 +116,10 @@ type Reader struct {
 	r   io.Reader
 	buf []byte // look-ahead, never dropped
 	err error  // the stream's terminal error, once it has one
+	// OnNoise, when set, receives the bytes dropped while hunting for a frame.
+	// A peer that gives up says why in plain text ("sz: cannot open ...") and
+	// then cancels; dropping that text leaves the user with a silent hang.
+	OnNoise func(b []byte)
 	// OnBytes, when set, hears the length of every subpacket as it is read.
 	// A download's progress can only come from here: a real sz puts a whole
 	// file in one frame, so a report per frame is one report at 100%.
@@ -283,24 +287,35 @@ func (r *Reader) tryFrame() (*Frame, error) {
 	if r.dropCancel() {
 		return nil, ErrCanceled
 	}
-	// Hunt for the PAD that starts a frame, dropping the bytes before it.
-	pos := -1
+	// Hunt for the PAD that starts a frame, dropping the bytes before it one at
+	// a time: a cancel run can sit behind a line of text in the same chunk, and
+	// dropping the whole chunk would drop the cancel with it.
+	var noise []byte
+	report := func() {
+		if len(noise) > 0 && r.OnNoise != nil {
+			r.OnNoise(noise)
+		}
+		noise = nil
+	}
 	for {
 		if !r.fill(1) {
 			return nil, r.streamErr("no frame before end of stream")
 		}
-		for i := 0; i < len(r.buf); i++ {
-			if r.buf[i] == ZPAD {
-				pos = i
-				break
-			}
+		// A cancel arrives where a frame was expected too: sz writes one when
+		// it cannot open the file it was asked for. Dropped as noise, it is a
+		// receiver waiting for a header nobody will send, and the prompt behind
+		// it is swallowed with the rest.
+		if r.dropCancel() {
+			report()
+			return nil, ErrCanceled
 		}
-		if pos >= 0 {
+		if r.buf[0] == ZPAD {
 			break
 		}
-		r.consume(len(r.buf))
+		noise = append(noise, r.buf[0])
+		r.consume(1)
 	}
-	r.consume(pos)
+	report()
 	// PAD [PAD] ZDLE <kind>
 	if !r.fill(3) {
 		return nil, r.streamErr("truncated frame start")

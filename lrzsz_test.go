@@ -427,3 +427,71 @@ func TestTypingClearsAFailedTransferHoldOff(t *testing.T) {
 		t.Fatalf("typing left the hold-off until %v", at)
 	}
 }
+
+// TestTheBarSurvivesAGB18030Remote: a bar is this program's own text, and it
+// reaches the terminal through the decoder for the remote's charset. Written as
+// UTF-8 to a GB18030 session its blocks come back as CJK soup, which looks
+// exactly like a transfer with no bar at all.
+func TestTheBarSurvivesAGB18030Remote(t *testing.T) {
+	host, port, dir := lrzszServer(t)
+	payload := bytes.Repeat([]byte("x"), 400000)
+	if err := os.WriteFile(filepath.Join(dir, "big.bin"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	downloads := t.TempDir()
+	sess := dialLrzsz(t, host, port)
+	conn, err := newTransferConn(sess, encode.GB18030, fixedChooser{dir: downloads})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	screen := drain(conn)
+	if _, err := conn.Write([]byte("sz big.bin\r")); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(downloads, "big.bin")
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, err := os.Stat(target); err == nil && st.Size() == int64(len(payload)) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	out := string(screen.Bytes())
+	if !strings.Contains(out, "█") {
+		t.Fatalf("the bar never reached the screen intact: %q", lastBytes(out, 200))
+	}
+	if strings.Contains(out, "鈻") {
+		t.Fatalf("the bar was decoded as if it were remote text: %q", lastBytes(out, 200))
+	}
+}
+
+// lastBytes is the last n characters of s, for a failure message.
+func lastBytes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[len(r)-n:])
+}
+
+// TestAFarewellIsNotPrinted: sz answers a farewell with the two characters "OO",
+// and printed they sat in front of the prompt.
+func TestAFarewellIsNotPrinted(t *testing.T) {
+	p := newLrzszPeer(&transferConn{})
+	p.quiet = time.Now().Add(settleQuiet)
+	p.feed([]byte("OO$ "))
+	if got := drawn(t, p); got != "$ " {
+		t.Fatalf("the farewell was printed: %q", got)
+	}
+	// Split across two chunks, which is how it arrives on a real session.
+	p.quiet = time.Now().Add(settleQuiet)
+	if p.feed([]byte("O")) {
+		t.Fatal("half a farewell started a transfer")
+	}
+	p.feed([]byte("O$ "))
+	if got := drawn(t, p); got != "$ " {
+		t.Fatalf("a farewell split across chunks was printed: %q", got)
+	}
+}
