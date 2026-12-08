@@ -218,6 +218,14 @@
   根因是窗口只从**连接建立时间**起算：开着超过一个窗口就永远处于"已到期"，于是任何一次重新装填（改设置、传输结束）都会让**每个**会话立刻各发一次回车。
   另修 `!opts.On` 分支只听 `stop` 不听 `wake`，导致开关从关到开最多要等 5 秒才生效（与 `setNudge` 注释承诺相反）。
   `TestAFreshlyUsedSessionIsNotTypedInto`、`TestEachSessionKeepsItsOwnWindow` 钉住（两条在修复前都红）。
+- （2026-12-08）上传**成功后**仍不退出，十多秒后二次弹"Choose the folder to save into"，取消才结束（用户实录）。
+  读到 `lrz.c` 的 `ackbibi()` 就清楚了：`rz` 收完文件回 **ZFIN + 两个字面字符 `OO`**，而且**听不到 `OO` 就每 100ms 重发一次 ZFIN**；
+  `lsz.c` 的 `saybibi()` 正是"发 ZFIN → 收到对端 ZFIN → 回 `OO`"。我们从没回过 `OO`，于是 `rz` 一直活着、一直重发 ZFIN，
+  而那些 ZFIN 帧被我们的过滤器当成"新传输的开头"，不是上传就默认下载 → 选目录框。
+  ① 发送端收尾改为 `ZFIN` + `OO`（`TestUploadSaysGoodbyeSoThePeerCanLeave` 断言会话最后两字节是 `OO`）；
+  `OO` 紧跟 `ZFIN` 发出、**不等对端 ZFIN**——对端在文件之后、道别之前死掉的话，那次阻塞读会把标签永远挂在"传输中"（保活也因此一直是关的）。
+  ② `accept()` 现在区分"不是开场帧"和"下载"：只有 `ZRQINIT`/`ZRINIT` 能开启传输，落单的 `ZFIN`/ack 直接丢弃、也不回显
+  （`TestAcceptPicksTheDirection` 增加 `ZFIN after a transfer` 用例）。这一条不依赖计时器，所以哪怕对方的实现再啰嗦也弹不出框。
 - （2026-12-08）lrzsz 的**上传**在真机上仍失败（用户报：`the peer would not take the file`、卡住、约 30 秒后二次弹
   "Choose the folder to save into"、随后 `rz: xxx removed.`）。这次不再靠猜：把上游 lrzsz 源码拉下来读 `lsz.c` 的
   `zsendfdata` 与 `zm.c` 的 `zsda`，并逐帧对拍本地真 `sz` 的字节，把发送端改成 lrzsz 自己的帧法：

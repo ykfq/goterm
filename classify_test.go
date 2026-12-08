@@ -13,20 +13,26 @@ import (
 // bare announcement, and a ZRINIT means the peer already answered as receiver.
 func TestAcceptPicksTheDirection(t *testing.T) {
 	cases := []struct {
-		name   string
-		frame  []byte
-		upload bool
+		name    string
+		frame   []byte
+		upload  bool
+		opening bool
 	}{
-		{"sz bare ZRQINIT", frameOf(t, zmodem.ZRQINIT, nil), false},
-		{"rz ZRQINIT with banner", frameOf(t, zmodem.ZRQINIT, []byte("rz\r\n\x00")), true},
-		{"ZRINIT", frameOf(t, zmodem.ZRINIT, []byte{0, 0, 1, 0, 0, 1}), true},
-		{"noise", []byte("$ ls\r\n"), false},
+		{"sz bare ZRQINIT", frameOf(t, zmodem.ZRQINIT, nil), false, true},
+		{"rz ZRQINIT with banner", frameOf(t, zmodem.ZRQINIT, []byte("rz\r\n\x00")), true, true},
+		{"ZRINIT", frameOf(t, zmodem.ZRINIT, []byte{0, 0, 1, 0, 0, 1}), true, true},
+		// The tail of a conversation: rz repeats its ZFIN until it hears the
+		// sender's "OO", and those repeats used to open a folder dialog after
+		// an upload had already finished.
+		{"ZFIN after a transfer", frameOf(t, zmodem.ZFIN, nil), false, false},
+		{"noise", []byte("$ ls\r\n"), false, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			p := &lrzszPeer{stream: nopCloser{bytes.NewReader(nil)}}
-			if got := p.accept(c.frame); got != c.upload {
-				t.Fatalf("accept(%q) = %v, want %v", c.frame, got, c.upload)
+			upload, opening := p.accept(c.frame)
+			if upload != c.upload || opening != c.opening {
+				t.Fatalf("accept(%q) = %v,%v, want %v,%v", c.frame, upload, opening, c.upload, c.opening)
 			}
 		})
 	}
@@ -37,7 +43,7 @@ func TestAcceptPicksTheDirection(t *testing.T) {
 func TestAcceptKeepsTheStreamWhole(t *testing.T) {
 	tail := frameOf(t, zmodem.ZFILE, []byte("file\x000 0 0 0 0 0"))
 	p := &lrzszPeer{stream: nopCloser{bytes.NewReader(tail)}}
-	if p.accept(frameOf(t, zmodem.ZRQINIT, nil)) {
+	if upload, _ := p.accept(frameOf(t, zmodem.ZRQINIT, nil)); upload {
 		t.Fatal("a bare ZRQINIT was classified as an upload")
 	}
 	got, err := io.ReadAll(p.stream)

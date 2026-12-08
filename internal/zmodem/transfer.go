@@ -152,19 +152,27 @@ func (s *Sender) start(files []File, shake func(*Reader) error) error {
 }
 
 // close finishes the session with ZFIN and takes the peer's answer.
+// close says goodbye the way lrzsz's sz does (saybibi): ZFIN, then the two
+// characters "OO".
+//
+// The "OO" is not a formality. lrzsz's rz answers a farewell with ZFIN and then
+// reads for it, resending its ZFIN every 100 ms until it hears it (ackbibi);
+// without the reply the rz never leaves, and its repeats arrive as frames with
+// no transfer behind them.
+//
+// It goes out behind the ZFIN rather than after the peer's ZFIN comes back,
+// because a peer that died between the file and the farewell would otherwise
+// hold this read for ever — the tab stays "in a transfer", the idle keystroke
+// stays off, and nothing ever ends. rz reads it after its own ZFIN, so the
+// order on the wire is the one it expects.
 func (s *Sender) close(r *Reader) error {
+	_ = r
 	if _, err := s.Out.Write(hexHeader(ZFIN, nil)); err != nil {
 		return err
 	}
-	for {
-		f, err := r.Next()
-		if err != nil {
-			return err
-		}
-		if f.Type == ZFIN {
-			return nil
-		}
-	}
+	_, err := s.Out.Write([]byte("OO"))
+	s.note("-> ZFIN OO")
+	return err
 }
 
 // waitFor reads frames until one of want arrives.

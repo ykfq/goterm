@@ -3,8 +3,10 @@ package zmodem
 import (
 	"bytes"
 	"io"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // memPipe is an unbounded in-memory pipe. io.Pipe is unbuffered, and a
@@ -59,12 +61,42 @@ func (p *memPipe) Read(b []byte) (int, error) {
 //
 // buflen is what it advertises in its ZRINIT: 0 is what a real rz says.
 func fakeRZ(t *testing.T, buflen int) (io.ReadCloser, *Sender, chan []Frame) {
+	_, s, frames, _ := fakeRZWithFarewell(t, buflen)
+	return s.In.(io.ReadCloser), s, frames
+}
+
+// recorder keeps every byte the sender wrote, so a test can look at the farewell
+// even after the peer has stopped reading.
+type recorder struct {
+	w   io.Writer
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (r *recorder) Write(b []byte) (int, error) {
+	r.mu.Lock()
+	r.buf = append(r.buf, b...)
+	r.mu.Unlock()
+	return r.w.Write(b)
+}
+
+func (r *recorder) String() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return string(r.buf)
+}
+
+// fakeRZWithFarewell hands back everything the sender wrote, which is where the
+// farewell shows: lrzsz's rz reads for the characters "OO" after its own ZFIN
+// and keeps repeating that ZFIN until it hears them.
+func fakeRZWithFarewell(t *testing.T, buflen int) (io.ReadCloser, *Sender, chan []Frame, *recorder) {
 	t.Helper()
 	// one memory pipe per direction: the sender writes what the peer reads
 	toPeer := newMemPipe()
 	fromPeer := newMemPipe()
 	seen := make(chan []Frame, 1)
-	s := &Sender{In: fromPeer, Out: toPeer, On: func(string, int64, int64, int, int) {}}
+	written := &recorder{w: toPeer}
+	s := &Sender{In: fromPeer, Out: written, On: func(string, int64, int64, int, int) {}}
 	go func() {
 		defer func() { seen <- nil }()
 		p := NewReader(toPeer)
@@ -112,7 +144,7 @@ func fakeRZ(t *testing.T, buflen int) (io.ReadCloser, *Sender, chan []Frame) {
 		fromPeer.Write(hexHeader(ZFIN, nil))
 		seen <- frames
 	}()
-	return fromPeer, s, seen
+	return fromPeer, s, seen, written
 }
 
 // dataFrames pulls the data frames out of what a peer saw.
@@ -213,5 +245,27 @@ func TestUploadProgressMovesWithTheFile(t *testing.T) {
 	}
 	if last != int64(len(payload)) {
 		t.Fatalf("the last report is %d, want %d", last, len(payload))
+	}
+}
+
+// TestUploadSaysGoodbyeSoThePeerCanLeave: lrzsz's rz answers a farewell with
+// ZFIN and then waits for the characters "OO", repeating its ZFIN every 100 ms
+// until it hears them (lrz.c's ackbibi). Without the reply the remote rz stays
+// alive after a finished upload — and its repeats arrive as frames with no
+// transfer behind them, which is the folder dialog that opened ten seconds
+// after an upload had said it was complete.
+func TestUploadSaysGoodbyeSoThePeerCanLeave(t *testing.T) {
+	payload := bytes.Repeat([]byte("bye "), 1000)
+	_, s, seen, written := fakeRZWithFarewell(t, 0)
+	if err := s.SendAfterAsk([]File{{Name: "bye.txt", Data: payload, Mode: 0o644}}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	select {
+	case <-seen:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the peer never finished reading the file")
+	}
+	if got := written.String(); !strings.HasSuffix(got, "OO") {
+		t.Fatalf("the session ends with %q, want the \"OO\" a real rz waits for", got[len(got)-16:])
 	}
 }

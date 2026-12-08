@@ -497,7 +497,7 @@ func (p *lrzszPeer) feed(chunk []byte) bool {
 // already in hand; a download is assumed unless that frame proves an upload
 // (see accept).
 func (p *lrzszPeer) run(header []byte) {
-	upload := p.accept(header)
+	upload, opening := p.accept(header)
 	defer func() {
 		// Whatever happened, the cursor the bar borrowed comes back. A failed
 		// transfer used to leave the terminal without one, because only the
@@ -520,6 +520,9 @@ func (p *lrzszPeer) run(header []byte) {
 		close(done)
 		// The pump was told to resume by clearing active above.
 	}()
+	if !opening {
+		return
+	}
 	var err error
 	if upload {
 		err = p.send()
@@ -588,22 +591,27 @@ const maxTrace = 20000
 // a single frame: a ZRQINIT with args, or any ZRINIT, means the remote is an
 // `rz` (an upload is possible); a bare ZRQINIT that nothing prompted means `sz`
 // and we are downloading. Everything read stays buffered for the peer that runs.
-func (p *lrzszPeer) accept(start []byte) bool {
+func (p *lrzszPeer) accept(start []byte) (upload, opening bool) {
 	f, head, err := zmodem.ParseFirst(start, p.stream)
 	if err != nil {
-		return false
+		return false, false
 	}
-	p.stream = &bufferedStream{head: head, rest: p.stream}
 	switch f.Type {
 	case zmodem.ZRQINIT:
+		p.stream = &bufferedStream{head: head, rest: p.stream}
 		// A bare announce — all-zero arguments included, which is the frame
 		// lrzsz's sz sends — is the remote asking to send us a file.
-		return !f.Bare()
+		return !f.Bare(), true
 	case zmodem.ZRINIT:
+		p.stream = &bufferedStream{head: head, rest: p.stream}
 		// The remote already answered as a receiver: it is an `rz`.
-		return true
+		return true, true
 	}
-	return false
+	// Anything else — a ZFIN a peer repeats because it never heard our goodbye,
+	// an ack for a finished file — belongs to a conversation that is over. Its
+	// bytes are dropped: read as a transfer it opened the folder dialog seconds
+	// after an upload had said it was done.
+	return false, false
 }
 
 // bufferedStream replays the classifier's look-ahead, then continues with the

@@ -259,7 +259,7 @@ func TestARealSZAnnouncesADownload(t *testing.T) {
 	if at < 0 {
 		t.Fatalf("no frame in the capture: %q", sz)
 	}
-	if (&lrzszPeer{stream: bytes.NewReader(nil)}).accept(sz[at:]) {
+	if upload, _ := (&lrzszPeer{stream: bytes.NewReader(nil)}).accept(sz[at:]); upload {
 		t.Fatal("a real sz announce was read as an rz: that is the file-open dialog the user got")
 	}
 
@@ -268,7 +268,7 @@ func TestARealSZAnnouncesADownload(t *testing.T) {
 	if at < 0 {
 		t.Fatalf("no frame in the capture: %q", rz)
 	}
-	if !(&lrzszPeer{stream: bytes.NewReader(nil)}).accept(rz[at:]) {
+	if upload, _ := (&lrzszPeer{stream: bytes.NewReader(nil)}).accept(rz[at:]); !upload {
 		t.Fatal("a real rz announce was not read as an upload")
 	}
 }
