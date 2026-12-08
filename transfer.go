@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/trzsz/trzsz-go/trzsz"
 
+	"github.com/ykfq/goterm/internal/appdir"
 	"github.com/ykfq/goterm/internal/encode"
 	"github.com/ykfq/goterm/internal/highlight"
 	"github.com/ykfq/goterm/internal/sshx"
@@ -133,6 +136,9 @@ type lrzszPeer struct {
 	// over again inside that window would answer the dead session's ZFIN with a
 	// fresh file dialog.
 	quiet time.Time
+	// trace is what the last transfer said to its peer and heard back, kept in
+	// case it fails: on someone else's server the bytes are the only evidence.
+	trace []string
 }
 
 func newLrzszPeer(c *transferConn) *lrzszPeer {
@@ -258,6 +264,13 @@ func (c *transferConn) SetEncoding(name encode.Name) { c.dec.SetEncoding(name) }
 // Saying no leaves the command sitting at the prompt unexecuted, which is what
 // "no" means for a command line.
 func (c *transferConn) Write(p []byte) (int, error) {
+	// The user is at the prompt again: whatever a broken transfer's peer is
+	// still saying is history, and the next `rz` must be taken.
+	if c.peer != nil {
+		c.peer.mu.Lock()
+		c.peer.quiet = time.Time{}
+		c.peer.mu.Unlock()
+	}
 	if c.askDownload == nil {
 		return c.inW.Write(p)
 	}
@@ -516,11 +529,57 @@ func (p *lrzszPeer) run(header []byte) {
 	if err == nil || errors.Is(err, zmodem.ErrCanceled) {
 		return
 	}
-	// On the screen as well as in the status bar: this is where the user is
-	// looking, and the bar just vacated that line.
+	p.failed(err)
+}
+
+// failed ends a transfer the peer would not finish.
+//
+// The error goes on the screen — the bar has just vacated that line — and the
+// remote side is told to stop: a `rz` still waiting for its file keeps the shell
+// prompt away for as long as the tab lives, and removes the half-written file
+// when it finally hears a cancel anyway. The exchange goes to the log directory,
+// because on someone else's server those bytes are the only explanation there is.
+func (p *lrzszPeer) failed(err error) {
 	p.println("lrzsz: " + err.Error())
 	p.notice("lrzsz: " + err.Error())
+	if path, werr := p.writeTrace(err); werr == nil {
+		p.println("\x1b[2mlrzsz: the exchange is in " + path + "\x1b[0m")
+	}
+	_, _ = sessionIn{p.c.sess}.Write(zmodem.Cancel())
+	p.mu.Lock()
+	p.quiet = time.Now().Add(failedQuiet)
+	p.mu.Unlock()
 }
+
+// traceLine records one line of the exchange with the peer.
+func (p *lrzszPeer) traceLine(line string) {
+	p.mu.Lock()
+	if len(p.trace) < maxTrace {
+		p.trace = append(p.trace, line)
+	}
+	p.mu.Unlock()
+}
+
+// writeTrace puts the last exchange in the logs folder and returns its path.
+func (p *lrzszPeer) writeTrace(err error) (string, error) {
+	dir, dirErr := appdir.Path("logs")
+	if dirErr != nil {
+		return "", dirErr
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	p.mu.Lock()
+	lines := append([]string{}, p.trace...)
+	p.trace = nil
+	p.mu.Unlock()
+	path := filepath.Join(dir, "lrzsz-"+time.Now().Format("20060102-150405")+".log")
+	body := "# lrzsz: " + err.Error() + "\n" + strings.Join(lines, "\n") + "\n"
+	return path, os.WriteFile(path, []byte(body), 0o600)
+}
+
+// maxTrace bounds what one transfer keeps for the log.
+const maxTrace = 20000
 
 // accept decides the direction and gets the session past its opening frame.
 //
@@ -582,7 +641,12 @@ func (p *lrzszPeer) send() error {
 		return err
 	}
 	p.println(fmt.Sprintf("\x1b[36mlrzsz\x1b[0m sending %d file(s)", len(files)))
-	err = (&zmodem.Sender{In: p.stream, Out: sessionIn{p.c.sess}, On: p.progress("-> ")}).SendAfterAsk(files)
+	err = (&zmodem.Sender{
+		In:    p.stream,
+		Out:   sessionIn{p.c.sess},
+		On:    p.progress("-> "),
+		Trace: p.traceLine,
+	}).SendAfterAsk(files)
 	if errors.Is(err, zmodem.ErrPeerWantsDownload) {
 		// The remote answered our ZRQINIT with a bare one: it is `sz`, not `rz`.
 		p.println("\x1b[36mlrzsz\x1b[0m remote wants to send; switching to download")
@@ -624,7 +688,17 @@ var errNoChooser = errors.New("no file dialog available")
 // dropped rather than taken as a new transfer: a canceled sz answers with a
 // ZRQINIT per second until the CAN characters reach it, and a finished one
 // repeats its ZFIN.
+//
+// failedQuiet is the same idea for a transfer that broke: an rz that was not
+// given what it wanted keeps asking for the file, and those requests were being
+// read as a fresh download — the folder dialog that appeared half a minute
+// after the upload had failed. Typing clears it (see transferConn.Write), so a
+// retry works at once.
 const settleQuiet = 2 * time.Second
+
+// failedQuiet holds off a new transfer while a broken one's peer is still
+// asking for it. Typing clears it.
+const failedQuiet = 30 * time.Second
 
 // abort ends a transfer the user walked away from, and says so on the wire.
 //

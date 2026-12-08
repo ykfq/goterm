@@ -81,7 +81,27 @@ func readOffset(b []byte) uint32 {
 // whether the character has to be doubled with a ZDLE. A sender that signs the
 // escaped stream disagrees with every lrzsz build it meets.
 func dataFrame(typ byte, offset uint32, data []byte, kind byte) []byte {
-	return chunkedFrame(typ, offset, data, kind, 0)
+	return chunkedFrame(typ, offset, data, kind, lrzszWindow)
+}
+
+// binaryHeader is a header with a position and no payload behind it, which is
+// how lrzsz's sz says ZEOF: PAD ZDLE ZBIN type <word> CRC.
+func binaryHeader(typ byte, word uint32) []byte {
+	headCRC := CRC16(append([]byte{typ}, offsetBytes(word)...))
+	out := make([]byte, 0, 11)
+	out = append(out, ZPAD, ZDLE, ZBIN, typ)
+	out = append(out, escapeForCRC(offsetBytes(word))...)
+	return append(out, byte(headCRC>>8), byte(headCRC))
+}
+
+// trailer is what follows a subpacket's checksum. zm.c sends an XON after a
+// ZCRCW — the receiver is about to answer — and nothing at all after ZCRCE, so a
+// frame on the wire ends where the file does rather than with a stray CR LF.
+func trailer(kind byte) []byte {
+	if kind == ZCRCW || kind == ZCRCQ {
+		return []byte{XON}
+	}
+	return nil
 }
 
 // chunkedFrame writes one frame whose payload is a run of subpackets of at most
@@ -95,8 +115,7 @@ func chunkedFrame(typ byte, offset uint32, data []byte, kind byte, maxSub int) [
 	out = append(out, dataHeader(typ, offset)...)
 	if maxSub <= 0 || len(data) <= maxSub {
 		out = append(out, subpacket(data, kind)...)
-		out = append(out, '\r', '\n')
-		return out
+		return append(out, trailer(kind)...)
 	}
 	for at := 0; at < len(data); at += maxSub {
 		end := at + maxSub
@@ -109,8 +128,7 @@ func chunkedFrame(typ byte, offset uint32, data []byte, kind byte, maxSub int) [
 		}
 		out = append(out, subpacket(data[at:end], k)...)
 	}
-	out = append(out, '\r', '\n')
-	return out
+	return append(out, trailer(kind)...)
 }
 
 // dataHeader opens a ZBIN data frame: the offset the bytes start at, signed

@@ -218,6 +218,23 @@
   根因是窗口只从**连接建立时间**起算：开着超过一个窗口就永远处于"已到期"，于是任何一次重新装填（改设置、传输结束）都会让**每个**会话立刻各发一次回车。
   另修 `!opts.On` 分支只听 `stop` 不听 `wake`，导致开关从关到开最多要等 5 秒才生效（与 `setNudge` 注释承诺相反）。
   `TestAFreshlyUsedSessionIsNotTypedInto`、`TestEachSessionKeepsItsOwnWindow` 钉住（两条在修复前都红）。
+- （2026-12-08）lrzsz 的**上传**在真机上仍失败（用户报：`the peer would not take the file`、卡住、约 30 秒后二次弹
+  "Choose the folder to save into"、随后 `rz: xxx removed.`）。这次不再靠猜：把上游 lrzsz 源码拉下来读 `lsz.c` 的
+  `zsendfdata` 与 `zm.c` 的 `zsda`，并逐帧对拍本地真 `sz` 的字节，把发送端改成 lrzsz 自己的帧法：
+  ① **每个 ZCRCW 都要等 ack**，之后的帧要**重新发一个 ZDATA 头**（rz 收到 ZCRCW 会把状态切回 `ST_HDR`，
+  所以窗口边界是"独立一帧"而不是同一帧里的子包）；② ZRPOS 之后**第一个数据子包必须是 ZCRCW**（源码里的
+  `need_wait`，注释写明 "the first data subpacket after a ZRPOS must be ZCRCW"），我们原来一上来就 `ZCRCG`；
+  ③ 窗口长度取对端 ZRINIT 里声明的缓冲（`ZP0/ZP1` 小端）——真 `rz` 声明 0，所以整文件一帧（与 `sz` 一致），
+  声明了窗口的接收端则按窗口走；④ ZCRCW 帧尾补 **XON**（`zm.c` 的 `if (frameend == ZCRCW) xsendline(XON)`），
+  **任何帧都不再补 CR LF**（真 `sz` 不补）；⑤ ZEOF 改用**二进制头**（真 `sz` 发 `*\x18A\x0b...`，我们原来发 hex 头）。
+  这些都钉在 `TestUploadAsksForItsFirstWindow`（声明 8192 缓冲 → 每窗一帧、首窗 ZCRCW、末帧 ZCRCE、数据逐字节对得上）、
+  `TestUploadWithoutAWindowTravelsInOneFrame`（声明 0 → 整文件一帧 ZCRCE）；真 lrzsz 0.12.20 双向测试照旧通过。
+  失败路径也补齐：**发 CAN 释放远端**（否则 `rz` 一直等，提示符回不来，最后还把半截文件删掉），
+  **30 秒保持静默**（`failedQuiet`，打字即解除，见 `TestTypingClearsAFailedTransferHoldOff`）——
+  原来只静默 2 秒，远端还在要文件时的 ZRPOS 被当成新传输的开头，于是二次弹选目录框；
+  失败时把**整段收发记录**写到 `<data>/logs/lrzsz-<time>.log` 并在屏幕上给出路径
+  （`TestAFailedUploadKeepsItsExchange`），真机上再失败时这份记录就是证据。
+  注：本地 0.12.20 对"旧形状"和"新形状"都能收，所以真机失败点只能靠对方的 `rz --version` 和这份记录定位；
 - （2026-12-08）lrzsz 的**收和发**都按真 lrzsz 的帧形状对齐（用户报的三件事：下载到 1024 字节就"ended"、上传完不退出、
   上传的文件时间戳变 1970、以及上传完过一会儿又弹"选择保存目录"）。逐条都是 pty 里对着**真 lrzsz 0.12.20** 抓出来的：
   ① 下载只到 1024 字节：真 `sz` 一整个文件装在**一帧**里，帧内几百个 1024 字节子包，子包结束符 `ZCRCG`（'i'）意思是"这帧还没完"。

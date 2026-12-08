@@ -106,6 +106,14 @@ type Sender struct {
 	In  io.Reader
 	Out io.Writer
 	On  Progress
+	// Trace, when set, receives one line per frame either side sent. It is how
+	// a transfer that fails on someone else's server says what the exchange
+	// was; nothing else can, because the protocol bytes never reach the screen.
+	Trace func(line string)
+
+	// buflen is the receiver buffer the peer advertised in its ZRINIT, which
+	// is the window lrzsz's sz cuts a file into. 0 means it did not say.
+	buflen int
 }
 
 // Send runs one sz session.

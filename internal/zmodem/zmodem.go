@@ -18,6 +18,9 @@ const (
 	ZHEX   = 'B'
 	ZBIN   = 'A'
 	ZBIN32 = 'C'
+	// XON follows a ZCRCW subpacket: zm.c sends one because the receiver is
+	// about to talk, and a terminal that had XOFF pending would otherwise stop.
+	XON = 0x11
 )
 
 // Header and frame types, numbered as lrzsz numbers them. The numbers are the

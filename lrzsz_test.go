@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -372,4 +373,57 @@ func hexFrameForTest(typ byte, args []byte) []byte {
 	out := append([]byte("**\x18B"), body...)
 	out = append(out, byte(crc>>8), byte(crc), '\r', '\x8a', 0x11)
 	return out
+}
+
+// TestAFailedUploadKeepsItsExchange: on someone else's server the protocol
+// bytes are the only evidence of why a transfer broke, and they never reach the
+// screen. A failure writes them under the data directory's logs folder and says
+// where, so the next report is a file rather than "it does not work".
+func TestAFailedUploadKeepsItsExchange(t *testing.T) {
+	t.Setenv("GOTERM_DIR", t.TempDir())
+	p := newLrzszPeer(&transferConn{})
+	p.traceLine("-> ZFILE \"a.sh\" 12 bytes")
+	p.traceLine("<- ZRPOS off=0 n=0 end=\x00")
+	p.traceLine("-> ZDATA off=0 n=12 end=h")
+	p.traceLine("<- ZRPOS off=0 n=0 end=\x00")
+
+	path, err := p.writeTrace(errors.New("the peer would not take the file"))
+	if err != nil {
+		t.Fatalf("write the trace: %v", err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the trace is not readable: %v", err)
+	}
+	for _, want := range []string{"# lrzsz: the peer would not take the file", "ZFILE", "ZDATA", "ZRPOS off=0"} {
+		if !strings.Contains(string(body), want) {
+			t.Fatalf("the trace is missing %q:\n%s", want, body)
+		}
+	}
+	if filepath.Base(filepath.Dir(path)) != "logs" {
+		t.Fatalf("the trace went to %s, not the logs folder", path)
+	}
+	// A second failure starts a fresh record rather than repeating the first.
+	if len(p.trace) != 0 {
+		t.Fatalf("the trace was kept after being written: %v", p.trace)
+	}
+}
+
+// TestTypingClearsAFailedTransferHoldOff: after a broken transfer the peer is
+// held off so its leftover frames cannot open a file dialog. The user typing is
+// the one thing that must end that, or their retry is swallowed.
+func TestTypingClearsAFailedTransferHoldOff(t *testing.T) {
+	conn := &transferConn{}
+	conn.peer = newLrzszPeer(conn)
+	inR, inW := io.Pipe()
+	conn.inW = inW
+	go func() { _, _ = io.Copy(io.Discard, inR) }()
+
+	conn.peer.quiet = time.Now().Add(failedQuiet)
+	if _, err := conn.Write([]byte("rz\r")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if at := conn.peer.quietAt(); !at.IsZero() {
+		t.Fatalf("typing left the hold-off until %v", at)
+	}
 }

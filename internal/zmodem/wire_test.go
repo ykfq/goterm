@@ -38,8 +38,19 @@ func TestBinaryFrameIsTheShapeLrzszWrites(t *testing.T) {
 	if got, signedWant := uint16(tail[0])<<8|uint16(tail[1]), CRC16(signed); got != signedWant {
 		t.Fatalf("subframe checksum %04x, want %04x over the payload and its kind byte", got, signedWant)
 	}
-	if tail[2] != '\r' || tail[3] != '\n' {
-		t.Fatalf("frame does not end with CR LF: %q", tail[2:])
+	// A window the peer has to answer is followed by XON and nothing else:
+	// zm.c sends one there, and no CR LF on either kind.
+	if len(tail) != 3 || tail[2] != XON {
+		t.Fatalf("a ZCRCQ trailer ends with %q, want one XON", tail[2:])
+	}
+	// The same frame ending the file has nothing behind its checksum, which is
+	// how a real sz ends a file on the wire.
+	eof := dataFrame(ZDATA, 1, payload, ZCRCE)
+	if eof[len(eof)-4] != ZDLE || eof[len(eof)-3] != ZCRCE {
+		t.Fatalf("a ZCRCE frame ends with %q, want ZDLE ZCRCE then its checksum", eof[len(eof)-4:])
+	}
+	if bytes.HasSuffix(eof, []byte("\r\n")) {
+		t.Fatalf("a ZCRCE frame ends with CR LF, which lrzsz never writes: %q", eof[len(eof)-4:])
 	}
 
 	// The same bytes coming back: offset, trailer and payload are each read

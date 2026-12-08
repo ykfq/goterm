@@ -32,8 +32,10 @@ func (s *Sender) shake(r *Reader, announce bool) error {
 		if err != nil {
 			return err
 		}
+		s.note("<- %s args=% x", frameName(f.Type), f.Args)
 		switch f.Type {
 		case ZRINIT:
+			s.buflen = bufferedLen(f.Args)
 			return nil
 		case ZRQINIT:
 			// Announcing: this is `rz` waiting, so answer and continue. Asking:
@@ -85,9 +87,10 @@ func (s *Sender) sendFile(r *Reader, f File, index, count int) error {
 	// The file's descriptor travels as a data subpacket behind a binary header,
 	// which is how lrzsz sends and reads it: a hex header carries four argument
 	// bytes, and a name does not fit in four.
-	if err := s.sendWindow(ZFILE, 0, meta, ZCRCW); err != nil {
+	if err := s.writeFrame(ZFILE, 0, meta, ZCRCW, nil); err != nil {
 		return err
 	}
+	s.note("-> ZFILE %q %d bytes", f.Name, len(f.Data))
 	pos, err := s.wantPosition(r, f)
 	if err != nil {
 		return err
@@ -99,11 +102,23 @@ func (s *Sender) sendFile(r *Reader, f File, index, count int) error {
 	// failed transfer.
 	for attempt := 0; ; attempt++ {
 		if err := s.stream(r, f, index, count, pos); err != nil {
+			var again errRestart
+			if !errors.As(err, &again) {
+				return err
+			}
+			if attempt >= 2 || again.offset >= uint32(len(f.Data)) {
+				return errors.New("zmodem: the peer would not take the file")
+			}
+			pos = again.offset
+			s.note("-- restart at %d", again.offset)
+			continue
+		}
+		// ZEOF travels as a binary header, the way sz sends it (zm.c's
+		// zsbhdr), not as the hex header this used to be.
+		if _, err := s.Out.Write(binaryHeader(ZEOF, uint32(len(f.Data)))); err != nil {
 			return err
 		}
-		if _, err := s.Out.Write(hexHeader(ZEOF, offsetBytes(uint32(len(f.Data))))); err != nil {
-			return err
-		}
+		s.note("-> ZEOF %d", len(f.Data))
 		next, err := s.fileAnswer(r)
 		if err != nil {
 			return err
@@ -166,46 +181,188 @@ func (s *Sender) wantPosition(r *Reader, f File) (uint32, error) {
 	}
 }
 
-// stream sends the file the way lrzsz's sz does: one frame of 1024-byte
-// subpackets that continue with ZCRCG, ending with a single ZCRCE, and no
-// acknowledgement asked for along the way — the peer answers ZEOF, and only asks
-// for a restart if something was damaged.
+// stream sends the file the way lrzsz's sz does: frames of 1024-byte
+// subpackets, every frame opening with a ZDATA header at the offset it carries,
+// the subpackets continuing with ZCRCG, and the frame ending either at a window
+// boundary (ZCRCW, which the peer answers) or with the file (ZCRCE).
 //
-// This used to send one frame per 8 KiB, each ending with ZCRCW and waiting for
-// its ZACK. A real rz answered every one of them with ZRPOS and the upload never
-// started, which is the shape it was rejecting, not the data.
+// The first frame ends with ZCRCW unless it also ends the file: lrzsz calls
+// this need_wait, and its source notes that the first data subpacket after a
+// ZRPOS must be one. A receiver that has just said where to resume is waiting
+// for a window it can answer, and a sender that opens with ZCRCG leaves it
+// with nothing to say.
+//
+// The window is the buffer the peer advertised in its ZRINIT. lrzsz's rz
+// advertises none, so a file goes out as one frame and the peer answers once,
+// at the end — the shape its own sz uses on the wire.
 func (s *Sender) stream(r *Reader, f File, index, count int, from uint32) error {
 	size := int64(len(f.Data))
 	if int64(from) > size {
 		from = uint32(size)
 	}
 	off := int(from)
-	// The bytes are one frame, but they are written a subpacket at a time: a
-	// frame of a whole file handed to one Write would show the bar at 0% and
-	// then at 100%, and a 200 MB upload deserves better than two readings.
-	if _, err := s.Out.Write(dataHeader(ZDATA, uint32(off))); err != nil {
-		return err
+	win := s.peerBuffer()
+	if win <= 0 || win > len(f.Data)-off {
+		win = len(f.Data) - off
 	}
-	for at := off; at < len(f.Data); at += lrzszWindow {
-		end := at + lrzszWindow
+	for {
+		end := off + win
 		if end > len(f.Data) {
 			end = len(f.Data)
 		}
-		kind := byte(ZCRCG)
-		if end == len(f.Data) {
+		kind := byte(ZCRCW)
+		last := end == len(f.Data)
+		if last {
 			kind = ZCRCE
 		}
-		if _, err := s.Out.Write(subpacket(f.Data[at:end], kind)); err != nil {
+		// The bar reads the file as the subpackets leave: one frame holding a
+		// whole file would show 0% and then 100%.
+		report := func(at int) {
+			s.On(f.Name, int64(off+at), size, index+1, count)
+		}
+		if err := s.writeFrame(ZDATA, uint32(off), f.Data[off:end], kind, report); err != nil {
 			return err
 		}
 		s.On(f.Name, int64(end), size, index+1, count)
+		if last {
+			return nil
+		}
+		if err := s.waitAck(r, uint32(end)); err != nil {
+			return err
+		}
+		off = end
+		if win <= 0 {
+			return errors.New("zmodem: the window did not advance")
+		}
 	}
-	_, err := s.Out.Write([]byte{'\r', '\n'})
+}
+
+// writeFrame writes one frame as lrzsz writes it: the header, the subpackets,
+// and the XON that follows a trailer the peer has to answer.
+func (s *Sender) writeFrame(typ byte, off uint32, data []byte, kind byte, onSub func(at int)) error {
+	if _, err := s.Out.Write(dataHeader(typ, off)); err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		if _, err := s.Out.Write(subpacket(nil, kind)); err != nil {
+			return err
+		}
+		s.note("-> %s off=%d n=0 end=%c", frameName(typ), off, kind)
+	} else {
+		for at := 0; at < len(data); at += lrzszWindow {
+			end := at + lrzszWindow
+			if end > len(data) {
+				end = len(data)
+			}
+			k := byte(ZCRCG)
+			if end == len(data) {
+				k = kind
+			}
+			if _, err := s.Out.Write(subpacket(data[at:end], k)); err != nil {
+				return err
+			}
+			s.note("-> %s off=%d n=%d end=%c", frameName(typ), int(off)+at, end-at, k)
+			if onSub != nil {
+				onSub(end)
+			}
+		}
+	}
+	t := trailer(kind)
+	if len(t) == 0 {
+		return nil
+	}
+	_, err := s.Out.Write(t)
 	return err
 }
 
-// sendWindow writes one frame, cut into subpackets of the size lrzsz writes.
-func (s *Sender) sendWindow(typ byte, off uint32, data []byte, kind byte) error {
-	_, err := s.Out.Write(chunkedFrame(typ, off, data, kind, lrzszWindow))
-	return err
+// waitAck waits for the peer's word on a window that asked for one. A ZACK or
+// ZCRCR says the bytes arrived; a ZRPOS naming the offset this window ended at
+// says where to carry on, and any other ZRPOS is a restart: something went
+// missing and the file resumes there.
+func (s *Sender) waitAck(r *Reader, next uint32) error {
+	for {
+		f, err := r.Next()
+		if err != nil {
+			return err
+		}
+		s.note("<- %s off=%d n=%d end=%c", frameName(f.Type), f.Offset, len(f.Data), f.Kind)
+		switch f.Type {
+		case ZACK, ZCRCR, ZCRC:
+			return nil
+		case ZRPOS:
+			if f.Offset == next {
+				return nil
+			}
+			return errRestart{offset: f.Offset}
+		case ZNAK2:
+			return errors.New("zmodem: the peer rejected the data")
+		case ZFIN, ZABORT:
+			return ErrCanceled
+		}
+	}
+}
+
+// errRestart is a peer's ZRPOS in the middle of a file: it wants the bytes from
+// the offset it names, which the file's retry loop sends again.
+type errRestart struct{ offset uint32 }
+
+func (e errRestart) Error() string {
+	return fmt.Sprintf("zmodem: the peer asked to restart at %d", e.offset)
+}
+
+// peerBuffer is the receiver buffer the peer advertised in its ZRINIT.
+func (s *Sender) peerBuffer() int { return s.buflen }
+
+// bufferedLen reads the buffer length out of a ZRINIT's arguments: the low and
+// high byte at ZP0/ZP1, little endian. Zero means the peer did not say, which
+// is what lrzsz's rz sends.
+func bufferedLen(args []byte) int {
+	if len(args) < 2 {
+		return 0
+	}
+	return int(args[0]) | int(args[1])<<8
+}
+
+// note hands one line of the exchange to the trace, when someone is watching.
+func (s *Sender) note(format string, args ...any) {
+	if s.Trace != nil {
+		s.Trace(fmt.Sprintf(format, args...))
+	}
+}
+
+// frameName is the three letters a frame type is known by, for the trace.
+func frameName(typ byte) string {
+	switch typ {
+	case ZRQINIT:
+		return "ZRQINIT"
+	case ZRINIT:
+		return "ZRINIT"
+	case ZSINIT:
+		return "ZSINIT"
+	case ZACK:
+		return "ZACK"
+	case ZFILE:
+		return "ZFILE"
+	case ZSKIP:
+		return "ZSKIP"
+	case ZNAK2:
+		return "ZNAK"
+	case ZABORT:
+		return "ZABORT"
+	case ZFIN:
+		return "ZFIN"
+	case ZRPOS:
+		return "ZRPOS"
+	case ZDATA:
+		return "ZDATA"
+	case ZEOF:
+		return "ZEOF"
+	case ZFERR:
+		return "ZFERR"
+	case ZCRC:
+		return "ZCRC"
+	case ZCLOSE:
+		return "ZCLOSE"
+	}
+	return fmt.Sprintf("type=%d", typ)
 }
