@@ -6,10 +6,10 @@ require (
 	github.com/Microsoft/go-winio v0.6.2
 	github.com/danieljoos/wincred v1.2.3
 	github.com/egoist/mygo v0.8.3
+	github.com/mattn/go-runewidth v0.0.19
 	github.com/pkg/sftp v1.13.12
 	github.com/trzsz/trzsz-go v1.2.0
 	golang.org/x/crypto v0.57.0
-	golang.org/x/term v0.46.0
 	golang.org/x/text v0.44.0
 )
 
@@ -38,7 +38,6 @@ require (
 	github.com/kr/fs v0.1.0 // indirect
 	github.com/lucasb-eyer/go-colorful v1.3.0 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
-	github.com/mattn/go-runewidth v0.0.19 // indirect
 	github.com/muesli/termenv v0.16.0 // indirect
 	github.com/ncruces/zenity v0.10.14 // indirect
 	github.com/randall77/makefat v0.0.0-20210315173500-7ddd0e42c844 // indirect
@@ -49,6 +48,7 @@ require (
 	golang.org/x/image v0.46.0 // indirect
 	golang.org/x/net v0.60.0 // indirect
 	golang.org/x/sys v0.48.0 // indirect
+	golang.org/x/term v0.46.0 // indirect
 )
 
 tool github.com/egoist/mygo/cmd/mygo

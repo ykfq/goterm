@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mattn/go-runewidth"
 	"github.com/trzsz/trzsz-go/trzsz"
 
 	"github.com/ykfq/goterm/internal/appdir"
@@ -132,6 +133,9 @@ type lrzszPeer struct {
 	barFile  int
 	barStart time.Time
 	barDone  int64
+	// barAt is when the line was last drawn: trzsz redraws at most five times a
+	// second, and a fast transfer would otherwise re-format it thousands of times.
+	barAt time.Time
 	// quiet runs until a canceled transfer's goodbye may still arrive. Taking
 	// over again inside that window would answer the dead session's ZFIN with a
 	// fresh file dialog.
@@ -652,7 +656,7 @@ func (p *lrzszPeer) send() error {
 	err = (&zmodem.Sender{
 		In:    p.stream,
 		Out:   sessionIn{p.c.sess},
-		On:    p.progress("-> "),
+		On:    p.progress,
 		Trace: p.traceLine,
 	}).SendAfterAsk(files)
 	if errors.Is(err, zmodem.ErrPeerWantsDownload) {
@@ -683,7 +687,7 @@ func (p *lrzszPeer) receive() error {
 		p.notice("no folder chosen")
 		return zmodem.ErrCanceled
 	}
-	saved, err := (&zmodem.Receiver{In: p.stream, Out: sessionIn{p.c.sess}, Dir: dir, On: p.progress("<- ")}).Receive()
+	saved, err := (&zmodem.Receiver{In: p.stream, Out: sessionIn{p.c.sess}, Dir: dir, On: p.progress}).Receive()
 	if err == nil {
 		p.println(fmt.Sprintf("\x1b[36mlrzsz\x1b[0m saved %d file(s) to %s", len(saved), dir))
 	}
@@ -742,90 +746,194 @@ func (w relayWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// progress draws one line in place, the way trzsz draws its bar: the file, a
-// bar of blocks, and what is left of it — percentage, bytes, speed and the time
-// it should take. lrzsz has no bar of its own, so this is the same view the
-// other protocol gives.
-func (p *lrzszPeer) progress(arrow string) zmodem.Progress {
-	return func(name string, done, size int64, index, count int) {
-		p.mu.Lock()
-		if !p.barOn || p.barFile != index || p.barStart.IsZero() {
-			p.barOn = true
-			p.barFile = index
-			p.barStart = time.Now()
-			p.barDone = 0
-		}
-		start, from := p.barStart, p.barDone
-		p.barDone = done
-		p.mu.Unlock()
-
-		pct := 0
-		if size > 0 {
-			pct = int(math.Round(float64(done) * 100 / float64(size)))
-		}
-		if pct > 100 {
-			pct = 100
-		}
-		left := fmt.Sprintf("(%d/%d) %s%s", index+1, count, arrow, name)
-		right := fmt.Sprintf(" %3d%% | %s/%s", pct, humanSize(done), humanSize(size))
-		elapsed := time.Since(start)
-		if done > from && elapsed > 200*time.Millisecond {
-			perSec := float64(done-from) / elapsed.Seconds()
-			right += " | " + humanSize(int64(perSec)) + "/s"
-			if perSec > 1 && size > done {
-				right += " | " + clockTime(time.Duration(float64(size-done)/perSec*float64(time.Second))) + " ETA"
-			}
-		}
-		line := fitProgress(left, bar(pct, 20), right, 100)
-		p.mu.Lock()
-		erase := p.progressLen
-		p.progressLen = len([]rune(line))
-		p.mu.Unlock()
-		pad := ""
-		if erase > p.progressLen {
-			pad = strings.Repeat(" ", erase-p.progressLen)
-		}
-		// The cursor has no place in a redrawn line; println puts it back.
-		_, _ = io.WriteString(relayWriter{p}, "\r\x1b[K\x1b[?25l"+line+pad)
+// progress draws one line in place, laid out exactly the way trzsz lays its
+// bar out: the file on the left, the bar filling what is left of the window,
+// then " 45% | 1.20 MB | 1.10 MB/s | 00:07 ETA". lrzsz has no bar of its own, so
+// a transfer through it should not look like a different program.
+func (p *lrzszPeer) progress(name string, done, size int64, index, count int) {
+	p.mu.Lock()
+	if !p.barOn || p.barFile != index || p.barStart.IsZero() {
+		p.barOn = true
+		p.barFile = index
+		p.barStart = time.Now()
+		p.barDone = 0
 	}
+	start := p.barStart
+	last := p.barAt
+	p.barDone = done
+	p.mu.Unlock()
+
+	// trzsz redraws at most five times a second; a fast transfer would otherwise
+	// spend its time formatting lines nobody can read.
+	if !last.IsZero() && time.Since(last) < 200*time.Millisecond && done < size {
+		return
+	}
+	now := time.Now()
+
+	pct := "100%"
+	if size > 0 && done < size {
+		pct = fmt.Sprintf("%.0f%%", math.Round(float64(done)*100/float64(size)))
+	}
+	speed := 0.0
+	if elapsed := now.Sub(start).Seconds(); elapsed > 0 {
+		speed = float64(done) / elapsed
+	}
+	speedText, etaText := "--- B/s", "--- ETA"
+	if speed > 0.5 {
+		speedText = trzszSize(int64(speed)) + "/s"
+		if size > done {
+			etaText = trzszEta(time.Duration(float64(size-done)/speed*float64(time.Second))) + " ETA"
+		}
+	}
+	left := name
+	if count > 1 {
+		left = fmt.Sprintf("(%d/%d) %s", index+1, count, name)
+	}
+	line := trzszLine(left, pct, trzszSize(done), speedText, etaText, p.columns())
+
+	p.mu.Lock()
+	erase := p.progressLen
+	p.progressLen = len([]rune(line))
+	p.barAt = now
+	p.mu.Unlock()
+	pad := ""
+	if erase > p.progressLen {
+		pad = strings.Repeat(" ", erase-p.progressLen)
+	}
+	// The cursor has no place in a redrawn line, and the line must not wrap;
+	// println puts the cursor back.
+	_, _ = io.WriteString(relayWriter{p}, "\r\x1b[K\x1b[?25l\x1b[?7l"+line+pad+"\x1b[?7h")
 }
 
-// bar is a row of blocks, filled in proportion to pct.
+// columns is the width a bar line may use.
+func (p *lrzszPeer) columns() int {
+	if p.c != nil && p.c.sess != nil {
+		if cols := p.c.sess.Info().Cols; cols > 0 {
+			return cols
+		}
+	}
+	return 80
+}
+
+// trzszLine is trzsz's getProgressText: the line fills the window, the bar takes
+// what the wording leaves, and when that is too little the name loses its tail
+// and the numbers lose their fields in the order trzsz drops them.
+func trzszLine(left, pct, total, speed, eta string, cols int) string {
+	const barMin = 24
+	leftWidth := runewidth.StringWidth(left)
+	right := " " + pct + " | " + total + " | " + speed + " | " + eta
+	fits := func() bool { return cols-leftWidth-len(right) >= barMin }
+	shrink := func(max int) {
+		if fits() {
+			return
+		}
+		if leftWidth > max {
+			left, leftWidth = ellipsis(left, max)
+		}
+	}
+	for _, max := range []int{50, 40} {
+		shrink(max)
+	}
+	if !fits() {
+		right = " " + pct + " | " + speed + " | " + eta
+	}
+	shrink(30)
+	if !fits() {
+		right = " " + pct + " | " + eta
+	}
+	if !fits() {
+		right = " " + pct
+	}
+	shrink(20)
+	if !fits() {
+		left, leftWidth = "", 0
+	}
+	if leftWidth > 0 {
+		left += " "
+	}
+	barWidth := cols - len(right) - leftWidth - 1
+	return strings.TrimSpace(left + bar(pctNumber(pct), barWidth) + right)
+}
+
+// pctNumber is the percentage back as a number, for the bar's fill.
+func pctNumber(pct string) int {
+	n := 0
+	for _, r := range pct {
+		if r < '0' || r > '9' {
+			break
+		}
+		n = n*10 + int(r-'0')
+	}
+	return n
+}
+
+// ellipsis cuts a string to max columns, ending it in "...".
+func ellipsis(s string, max int) (string, int) {
+	if runewidth.StringWidth(s) <= max {
+		return s, runewidth.StringWidth(s)
+	}
+	var b strings.Builder
+	width := 0
+	for _, r := range s {
+		w := runewidth.RuneWidth(r)
+		if width+w > max-3 {
+			break
+		}
+		b.WriteRune(r)
+		width += w
+	}
+	b.WriteString("...")
+	return b.String(), width + 3
+}
+
+// bar is a row of blocks, filled in proportion to pct and tinted the way trzsz
+// tints its own.
 func bar(pct, width int) string {
-	if width <= 0 {
+	if width < 12 {
 		return ""
 	}
-	filled := int(math.Round(float64(pct) * float64(width) / 100))
-	if filled > width {
-		filled = width
+	total := width - 2
+	filled := int(math.Round(float64(total) * float64(pct) / 100))
+	if filled > total {
+		filled = total
 	}
 	if filled < 0 {
 		filled = 0
 	}
-	return "[" + strings.Repeat("\u2588", filled) + strings.Repeat("\u2591", width-filled) + "]"
+	return "[" + "\x1b[36m" + strings.Repeat("\u2588", filled) + "\x1b[0m" + strings.Repeat("\u2591", total-filled) + "]"
 }
 
-// fitProgress keeps the line inside the terminal: the name and its wording lose
-// their tail first, the numbers never do.
-func fitProgress(left, mid, right string, width int) string {
-	need := len([]rune(mid)) + len([]rune(right)) + 2
-	if room := width - need; room > 0 && len([]rune(left)) > room {
-		runes := []rune(left)
-		if room > 1 {
-			left = string(runes[:room-1]) + "\u2026"
-		} else {
-			left = ""
+// trzszSize formats a byte count the way trzsz does: two decimals below ten,
+// one below a hundred, none above it — "1.20 MB", "12.3 MB", "123 MB".
+func trzszSize(n int64) string {
+	size := float64(n)
+	unit := "B"
+	for _, u := range []string{"KB", "MB", "GB", "TB"} {
+		if size < 1024 {
+			break
 		}
+		size /= 1024
+		unit = u
 	}
-	return left + " " + mid + right
+	switch {
+	case size >= 100:
+		return fmt.Sprintf("%.0f %s", size, unit)
+	case size >= 10:
+		return fmt.Sprintf("%.1f %s", size, unit)
+	default:
+		return fmt.Sprintf("%.2f %s", size, unit)
+	}
 }
 
-// clockTime is a duration as minutes and seconds, as the bar shows it.
-func clockTime(d time.Duration) string {
+// trzszEta is a duration as trzsz shows it: mm:ss, with hours when it needs them.
+func trzszEta(d time.Duration) string {
 	if d < 0 {
 		d = 0
 	}
 	secs := int(d.Round(time.Second) / time.Second)
+	if secs >= 3600 {
+		return fmt.Sprintf("%02d:%02d:%02d", secs/3600, secs/60%60, secs%60)
+	}
 	return fmt.Sprintf("%02d:%02d", secs/60, secs%60)
 }
 

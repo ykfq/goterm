@@ -2,6 +2,7 @@ package zmodem
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -267,5 +268,53 @@ func TestUploadSaysGoodbyeSoThePeerCanLeave(t *testing.T) {
 	}
 	if got := written.String(); !strings.HasSuffix(got, "OO") {
 		t.Fatalf("the session ends with %q, want the \"OO\" a real rz waits for", got[len(got)-16:])
+	}
+}
+
+// TestDownloadReportsProgressAsBytesArrive: a real sz puts a whole file in one
+// frame, so the bar can only move if the receiver reports from inside it. One
+// report per frame is one report at 100% — a download with no bar at all.
+func TestDownloadReportsProgressAsBytesArrive(t *testing.T) {
+	payload := bytes.Repeat([]byte("x"), 4096) // four subpackets
+	desc := append([]byte("give.bin"), 0)
+	desc = append(desc, []byte(fmt.Sprintf("%d 0 100644 0 1 %d", len(payload), len(payload)))...)
+	desc = append(desc, 0)
+
+	stream := newMemPipe()
+	for _, frame := range [][]byte{
+		dataFrame(ZFILE, 0, desc, ZCRCW),
+		dataFrame(ZDATA, 0, payload, ZCRCE),
+		binaryHeader(ZEOF, uint32(len(payload))),
+		hexHeader(ZFIN, nil),
+	} {
+		stream.Write(frame)
+	}
+	stream.Close()
+
+	var out bytes.Buffer
+	var reports []int64
+	rcv := &Receiver{In: stream, Out: &out, Dir: t.TempDir()}
+	rcv.On = func(name string, done, size int64, index, count int) {
+		reports = append(reports, done)
+	}
+	saved, err := rcv.Receive()
+	if err != nil {
+		t.Fatalf("receive: %v", err)
+	}
+	if len(saved) != 1 {
+		t.Fatalf("saved %v", saved)
+	}
+	if len(reports) < 4 {
+		t.Fatalf("the download reported %d times; the bar cannot move: %v", len(reports), reports)
+	}
+	last := int64(0)
+	for _, r := range reports {
+		if r < last {
+			t.Fatalf("progress went backwards: %v", reports)
+		}
+		last = r
+	}
+	if last != int64(len(payload)) {
+		t.Fatalf("the last report is %d, want %d", last, len(payload))
 	}
 }

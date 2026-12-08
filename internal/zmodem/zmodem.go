@@ -116,6 +116,10 @@ type Reader struct {
 	r   io.Reader
 	buf []byte // look-ahead, never dropped
 	err error  // the stream's terminal error, once it has one
+	// OnBytes, when set, hears the length of every subpacket as it is read.
+	// A download's progress can only come from here: a real sz puts a whole
+	// file in one frame, so a report per frame is one report at 100%.
+	OnBytes func(n int)
 }
 
 // NewReader returns a Reader over r.
@@ -444,6 +448,9 @@ func (r *Reader) subpacketsCRC(crc32 bool) ([]byte, byte, error) {
 			return nil, 0, err
 		}
 		out = append(out, chunk...)
+		if r.OnBytes != nil && len(chunk) > 0 {
+			r.OnBytes(len(chunk))
+		}
 		if kind == ZCRCG {
 			continue
 		}

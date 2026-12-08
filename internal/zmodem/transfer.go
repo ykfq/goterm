@@ -286,6 +286,14 @@ func (rcv *Receiver) acceptFile(r *Reader, f *Frame) ([]string, error) {
 	}
 	var data []byte
 	var saved []string
+	// Bytes of the frame being read, so the bar moves while a frame is still
+	// arriving rather than jumping to 100% when it ends.
+	partial := 0
+	r.OnBytes = func(n int) {
+		partial += n
+		rcv.On(name, int64(len(data)+partial), want, 1, 1)
+	}
+	defer func() { r.OnBytes = nil }()
 	for {
 		next, err := r.Next()
 		if err != nil {
@@ -308,6 +316,7 @@ func (rcv *Receiver) acceptFile(r *Reader, f *Frame) ([]string, error) {
 					return saved, err
 				}
 			}
+			partial = 0
 			rcv.On(name, int64(len(data)), want, 1, 1)
 		case ZEOF:
 			// ZEOF carries the count the sender made. Taking a short file
