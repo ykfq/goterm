@@ -341,3 +341,35 @@ func waitTransferEnd(t *testing.T, sess *sshx.Session) {
 	}
 	t.Fatal("the session is still marked busy after the transfer ended")
 }
+
+// TestLrzszTailAfterATransferStartsNothing: the frame a peer sends once its
+// transfer is over is the goodbye, not the start of the next one. Read as one,
+// the tail of a finished upload put the "choose a folder to save into" dialog
+// back on screen seconds after the upload had reported complete.
+func TestLrzszTailAfterATransferStartsNothing(t *testing.T) {
+	p := newLrzszPeer(&transferConn{})
+	p.quiet = time.Now().Add(settleQuiet) // as run() leaves it after a transfer
+	tail := append([]byte{}, hexFrameForTest(zmodem.ZFIN, nil)...)
+	if p.feed(tail) {
+		t.Fatal("the tail of a finished transfer started a new one")
+	}
+	if at := zmodem.Scan(tail); at != 0 {
+		t.Fatalf("the test's own frame is not a frame: %q", tail)
+	}
+	if line := drawn(t, p); len(line) != 0 {
+		t.Fatalf("protocol bytes reached the terminal: %q", line)
+	}
+}
+
+// hexFrameForTest writes a frame the way a peer does, so the filter has
+// something real to recognise.
+func hexFrameForTest(typ byte, args []byte) []byte {
+	body := append([]byte{typ}, args...)
+	for len(body) < 5 {
+		body = append(body, 0)
+	}
+	crc := zmodem.CRC16(body)
+	out := append([]byte("**\x18B"), body...)
+	out = append(out, byte(crc>>8), byte(crc), '\r', '\x8a', 0x11)
+	return out
+}

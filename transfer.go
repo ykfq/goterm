@@ -465,7 +465,7 @@ func (p *lrzszPeer) feed(chunk []byte) bool {
 		// keeps retrying.
 		p.mu.Lock()
 		p.relay = append(p.relay, joined[:at]...)
-		p.quiet = time.Now().Add(cancelQuiet)
+		p.quiet = time.Now().Add(settleQuiet)
 		p.signal()
 		p.mu.Unlock()
 		return false
@@ -486,6 +486,17 @@ func (p *lrzszPeer) feed(chunk []byte) bool {
 func (p *lrzszPeer) run(header []byte) {
 	upload := p.accept(header)
 	defer func() {
+		// Whatever happened, the cursor the bar borrowed comes back. A failed
+		// transfer used to leave the terminal without one, because only the
+		// happy path said its final line.
+		p.endBar()
+		// The peer's last word about a finished transfer — lrzsz sends its ZFIN
+		// twice — is not the start of the next one. Without this the tail of a
+		// completed upload was read as a new transfer, and the folder dialog
+		// appeared after the upload had already said it was complete.
+		p.mu.Lock()
+		p.quiet = time.Now().Add(settleQuiet)
+		p.mu.Unlock()
 		p.mu.Lock()
 		p.active = false
 		done := p.done
@@ -505,6 +516,9 @@ func (p *lrzszPeer) run(header []byte) {
 	if err == nil || errors.Is(err, zmodem.ErrCanceled) {
 		return
 	}
+	// On the screen as well as in the status bar: this is where the user is
+	// looking, and the bar just vacated that line.
+	p.println("lrzsz: " + err.Error())
 	p.notice("lrzsz: " + err.Error())
 }
 
@@ -606,10 +620,11 @@ func (p *lrzszPeer) receive() error {
 
 var errNoChooser = errors.New("no file dialog available")
 
-// cancelQuiet is how long after a cancel the peer's frames are still dropped
-// rather than shown: a canceled sz answers with a ZRQINIT per second until the
-// CAN characters reach it.
-const cancelQuiet = 2 * time.Second
+// settleQuiet is how long after a transfer the peer's remaining frames are
+// dropped rather than taken as a new transfer: a canceled sz answers with a
+// ZRQINIT per second until the CAN characters reach it, and a finished one
+// repeats its ZFIN.
+const settleQuiet = 2 * time.Second
 
 // abort ends a transfer the user walked away from, and says so on the wire.
 //
@@ -621,7 +636,7 @@ const cancelQuiet = 2 * time.Second
 func (p *lrzszPeer) abort() {
 	p.println("\x1b[36mlrzsz\x1b[0m canceled")
 	p.mu.Lock()
-	p.quiet = time.Now().Add(cancelQuiet)
+	p.quiet = time.Now().Add(settleQuiet)
 	p.mu.Unlock()
 	_, _ = sessionIn{p.c.sess}.Write(zmodem.Cancel())
 }
@@ -730,6 +745,20 @@ func clockTime(d time.Duration) string {
 	}
 	secs := int(d.Round(time.Second) / time.Second)
 	return fmt.Sprintf("%02d:%02d", secs/60, secs%60)
+}
+
+// endBar puts the cursor back when a bar is still on the screen. The transfer's
+// final line does this as it prints; this is the backstop for the paths that
+// print nothing.
+func (p *lrzszPeer) endBar() {
+	p.mu.Lock()
+	on := p.barOn
+	p.barOn = false
+	p.progressLen = 0
+	p.mu.Unlock()
+	if on {
+		_, _ = io.WriteString(relayWriter{p}, "\x1b[?25h")
+	}
 }
 
 // println closes a bar line and puts the cursor back.

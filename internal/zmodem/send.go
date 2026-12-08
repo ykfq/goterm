@@ -58,9 +58,6 @@ func (s *Sender) shake(r *Reader, announce bool) error {
 	}
 }
 
-// unused keeps the import list stable while probing.
-var _ = time.Second
-
 // sendFile announces one file, waits for the offset the peer wants, streams
 // the bytes and closes with the count it actually sent.
 //
@@ -68,13 +65,22 @@ var _ = time.Second
 // decimal, then the file number and mtime. "0 0" tells a real rz that the file
 // is empty, and a ZEOF that contradicts the count it counted is a file rz
 // throws away.
-func (s *Sender) sendFile(r *Reader, f File, index, count, window int) error {
+func (s *Sender) sendFile(r *Reader, f File, index, count int) error {
 	meta := make([]byte, 0, len(f.Name)+48)
 	meta = append(meta, f.Name...)
 	meta = append(meta, 0)
-	// "<length> <mtime> <mode> <serial> <files left> <bytes left>", which is the
-	// order lrzsz parses; a NUL ends the list.
-	meta = append(meta, fmt.Sprintf("%d %d 100644 0 %d %d", len(f.Data), time.Now().Unix(), count-index-1, 0)...)
+	// The descriptor lrzsz's rz parses, field for field: the length in decimal,
+	// the mod-time and the mode in OCTAL, then the serial, the files left and
+	// the bytes left. Time in decimal was read as octal by rz and stopped at
+	// the first 8 or 9 — "1796658123" became 0o17, fifteen seconds past the
+	// epoch, which is the 1970 timestamp the user saw on every upload.
+	when := f.ModTime
+	if when.IsZero() {
+		when = time.Now()
+	}
+	mode := uint32(f.Mode.Perm()) | 0o100000 // a regular file, as stat reports it
+	meta = append(meta, fmt.Sprintf("%d %o %o %d %d %d",
+		len(f.Data), when.Unix(), mode, index, count-index, len(f.Data))...)
 	meta = append(meta, 0)
 	// The file's descriptor travels as a data subpacket behind a binary header,
 	// which is how lrzsz sends and reads it: a hex header carries four argument
@@ -88,11 +94,11 @@ func (s *Sender) sendFile(r *Reader, f File, index, count, window int) error {
 	}
 	// ZCRCE ends the data, ZEOF says how much there was, and the peer answers
 	// with either the next invitation or a request to send the file again from
-	// an offset it names. lrzsz's rz does restart the last window when a frame
-	// comes through damaged, so the request is honoured a few times instead of
-	// turning into a failed transfer.
+	// an offset it names. lrzsz's rz does restart a file that came through
+	// damaged, so the request is honoured a few times instead of turning into a
+	// failed transfer.
 	for attempt := 0; ; attempt++ {
-		if err := s.stream(r, f, index, count, window, pos); err != nil {
+		if err := s.stream(r, f, index, count, pos); err != nil {
 			return err
 		}
 		if _, err := s.Out.Write(hexHeader(ZEOF, offsetBytes(uint32(len(f.Data))))); err != nil {
@@ -160,75 +166,29 @@ func (s *Sender) wantPosition(r *Reader, f File) (uint32, error) {
 	}
 }
 
-// stream writes the file in windows. Every window but the last asks to be
-// acknowledged (ZCRCQ) and waits for the peer's ZCRCR; the last one closes the
-// data (ZCRCE) and waits for the peer to invite the next file.
+// stream sends the file the way lrzsz's sz does: one frame of 1024-byte
+// subpackets that continue with ZCRCG, ending with a single ZCRCE, and no
+// acknowledgement asked for along the way — the peer answers ZEOF, and only asks
+// for a restart if something was damaged.
 //
-// ZCRCG and silence are not an option here: lrzsz's rz stops after a ZCRCQ
-// window until the ZCRCR arrives, and a sender that waits for a ZACK it was
-// never going to get leaves the transfer standing still with both sides
-// convinced the other has the floor.
-func (s *Sender) stream(r *Reader, f File, index, count, window int, from uint32) error {
+// This used to send one frame per 8 KiB, each ending with ZCRCW and waiting for
+// its ZACK. A real rz answered every one of them with ZRPOS and the upload never
+// started, which is the shape it was rejecting, not the data.
+func (s *Sender) stream(r *Reader, f File, index, count int, from uint32) error {
 	size := int64(len(f.Data))
 	if int64(from) > size {
 		from = uint32(size)
 	}
 	off := int(from)
-	for {
-		end := off + window
-		if end > len(f.Data) {
-			end = len(f.Data)
-		}
-		chunk := f.Data[off:end]
-		last := end == len(f.Data)
-		kind := byte(ZCRCQ)
-		if last {
-			kind = ZCRCE
-		}
-		if err := s.sendWindow(ZDATA, uint32(off), chunk, kind); err != nil {
-			return err
-		}
-		s.On(f.Name, int64(end), size, index+1, count)
-		if last {
-			return nil
-		}
-		if err := s.waitWindow(r, uint32(off), chunk, kind); err != nil {
-			return err
-		}
-		off = end
+	if err := s.sendWindow(ZDATA, uint32(off), f.Data[off:], ZCRCE); err != nil {
+		return err
 	}
+	s.On(f.Name, size, size, index+1, count)
+	return nil
 }
 
-// sendWindow writes one window. lrzsz repeats a window that came back with a
-// NAK, so one retry is built in rather than left to the user.
+// sendWindow writes one frame, cut into subpackets of the size lrzsz writes.
 func (s *Sender) sendWindow(typ byte, off uint32, data []byte, kind byte) error {
-	_, err := s.Out.Write(dataFrame(typ, off, data, kind))
+	_, err := s.Out.Write(chunkedFrame(typ, off, data, kind, lrzszWindow))
 	return err
-}
-
-// waitWindow waits for the peer to take the window. ZCRCR and ZACK both mean
-// "go on" — builds of rz differ in which one they use — and a NAK earns the
-// window one more try before the transfer is given up.
-func (s *Sender) waitWindow(r *Reader, off uint32, data []byte, kind byte) error {
-	tried := false
-	for {
-		frame, err := r.Next()
-		if err != nil {
-			return err
-		}
-		switch frame.Type {
-		case ZCRCR, ZACK, ZCRC:
-			return nil
-		case ZNAK2:
-			if tried {
-				return errors.New("zmodem: the peer rejected the data")
-			}
-			tried = true
-			if err := s.sendWindow(ZDATA, off, data, kind); err != nil {
-				return err
-			}
-		case ZFIN, ZABORT:
-			return ErrCanceled
-		}
-	}
 }

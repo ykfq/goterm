@@ -427,31 +427,30 @@ func (r *Reader) readHexHeader() (typ byte, args []byte, want uint16, err error)
 
 // subpackets reads a ZBIN data frame: escaped bytes up to DLE <kind> DLE h
 // DLE l, repeated until a kind ends the frame.
-func (r *Reader) subpackets() ([]byte, byte, error) {
+func (r *Reader) subpackets() ([]byte, byte, error) { return r.subpacketsCRC(false) }
+
+// subpacketsCRC reads the subpackets of one frame. ZCRCG says "this frame goes
+// on", so the frame is not over until a subframe ends with ZCRCE, ZCRCQ or
+// ZCRCW — stopping at the first ZCRCG is how a 320000-byte download arrived as
+// 1024 bytes, the rest skipped as line noise.
+func (r *Reader) subpacketsCRC(crc32 bool) ([]byte, byte, error) {
 	var out []byte
 	for {
-		chunk, kind, err := r.subpacket(false)
+		chunk, kind, err := r.subpacket(crc32)
 		if err != nil {
 			return nil, 0, err
 		}
 		out = append(out, chunk...)
+		if kind == ZCRCG {
+			continue
+		}
 		if kind == ZCRCE {
-			// ZCRCE ends a frame; the terminal CR LF is already behind it.
+			// ZCRCE ends the frame, and the terminal hands a CR LF with it.
 			return out, kind, r.trailingCR()
 		}
-		// A window that asks to be acknowledged ends the frame too: lrzsz
-		// writes one subframe per frame and then waits for the ZCRCR.
-		if kind == ZCRCQ {
-			return out, kind, r.trailingCRCOnly()
-		}
-		if kind == ZCRCG {
-			return out, kind, nil
-		}
-		if kind == ZCRCW {
-			// The sender stops after this window until the ZACK; reading on
-			// for another subframe is what left a real sz waiting for ever.
-			return out, kind, nil
-		}
+		// ZCRCQ and ZCRCW end the frame and wait for our answer. Their checksum
+		// was read with the subframe; nothing follows them.
+		return out, kind, nil
 	}
 }
 
@@ -509,17 +508,6 @@ func (r *Reader) readHeaderOffset(typ byte) (uint32, error) {
 // peer's answer to that is a NAK and a repeated window, which is the transfer
 // noticing damage instead of writing it into a file.
 var errDamagedFrame = errors.New("zmodem: frame CRC mismatch")
-
-// trailingCRCOnly eats the two CRC bytes that follow a ZCRCQ trailer. The
-// sender does not end the frame with CR LF here: it waits for our ZCRCR first.
-func (r *Reader) trailingCRCOnly() error {
-	for i := 0; i < 2; i++ {
-		if _, err := r.readByte(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 // subpacket reads escaped data up to and including one DLE <kind> DLE h DLE l.
 func (r *Reader) subpacket(crc32 bool) ([]byte, byte, error) {
@@ -618,24 +606,7 @@ func (r *Reader) skipCRC32() error {
 	return nil
 }
 
-func (r *Reader) subpackets32() ([]byte, byte, error) {
-	var out []byte
-	for {
-		chunk, kind, err := r.subpacket(true)
-		if err != nil {
-			return nil, 0, err
-		}
-		out = append(out, chunk...)
-		switch kind {
-		case ZCRCE:
-			return out, kind, r.trailingCR()
-		case ZCRCQ:
-			return out, kind, r.trailingCRCOnly()
-		default:
-			return out, kind, nil
-		}
-	}
-}
+func (r *Reader) subpackets32() ([]byte, byte, error) { return r.subpacketsCRC(true) }
 
 func (r *Reader) streamErr(msg string) error {
 	if r.err != nil {

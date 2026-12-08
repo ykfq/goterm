@@ -16,6 +16,11 @@ import (
 type File struct {
 	Name string
 	Data []byte
+	// ModTime and Mode travel with the file: lrzsz's rz sets both from the
+	// ZFILE descriptor, and a caller that leaves them out hands the peer a
+	// timestamp of 1970.
+	ModTime time.Time
+	Mode    os.FileMode
 }
 
 // ReadPaths reads files, and directories recursively, into send order.
@@ -31,7 +36,7 @@ func ReadPaths(paths []string) ([]File, error) {
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, File{Name: filepath.Base(p), Data: data})
+			out = append(out, File{Name: filepath.Base(p), Data: data, ModTime: st.ModTime(), Mode: st.Mode()})
 			continue
 		}
 		root := filepath.Dir(p)
@@ -47,7 +52,7 @@ func ReadPaths(paths []string) ([]File, error) {
 			if err != nil {
 				rel = filepath.Base(q)
 			}
-			out = append(out, File{Name: filepath.ToSlash(rel), Data: data})
+			out = append(out, File{Name: filepath.ToSlash(rel), Data: data, ModTime: info.ModTime(), Mode: info.Mode()})
 			return nil
 		})
 		if err != nil {
@@ -92,12 +97,15 @@ func PrefixLen(b []byte) int {
 
 const chunkSize = 8192
 
+// lrzszWindow is the subpacket size lrzsz's sz writes: its rz reads a frame of
+// them without complaint, and a longer subpacket is what it calls damage.
+const lrzszWindow = 1024
+
 // Sender drives the peer that runs `sz`: it writes the file, frame by frame.
 type Sender struct {
-	In     io.Reader
-	Out    io.Writer
-	On     Progress
-	Window int // bytes per ZDATA frame
+	In  io.Reader
+	Out io.Writer
+	On  Progress
 }
 
 // Send runs one sz session.
@@ -123,16 +131,12 @@ func (s *Sender) start(files []File, shake func(*Reader) error) error {
 	if s.On == nil {
 		s.On = noProgress
 	}
-	window := s.Window
-	if window <= 0 {
-		window = chunkSize * 4
-	}
 	r := NewReader(s.In)
 	if err := shake(r); err != nil {
 		return err
 	}
 	for i, f := range files {
-		if err := s.sendFile(r, f, i, len(files), window); err != nil {
+		if err := s.sendFile(r, f, i, len(files)); err != nil {
 			return err
 		}
 	}

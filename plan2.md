@@ -218,6 +218,20 @@
   根因是窗口只从**连接建立时间**起算：开着超过一个窗口就永远处于"已到期"，于是任何一次重新装填（改设置、传输结束）都会让**每个**会话立刻各发一次回车。
   另修 `!opts.On` 分支只听 `stop` 不听 `wake`，导致开关从关到开最多要等 5 秒才生效（与 `setNudge` 注释承诺相反）。
   `TestAFreshlyUsedSessionIsNotTypedInto`、`TestEachSessionKeepsItsOwnWindow` 钉住（两条在修复前都红）。
+- （2026-12-08）lrzsz 的**收和发**都按真 lrzsz 的帧形状对齐（用户报的三件事：下载到 1024 字节就"ended"、上传完不退出、
+  上传的文件时间戳变 1970、以及上传完过一会儿又弹"选择保存目录"）。逐条都是 pty 里对着**真 lrzsz 0.12.20** 抓出来的：
+  ① 下载只到 1024 字节：真 `sz` 一整个文件装在**一帧**里，帧内几百个 1024 字节子包，子包结束符 `ZCRCG`（'i'）意思是"这帧还没完"。
+  我们读到第一个 `ZCRCG` 就当帧结束了，剩下的当噪声丢掉，于是 320000 字节的传输在 1024 字节处来 ZEOF。
+  接收端合并成 `subpacketsCRC`：`ZCRCG` 继续读，只有 `ZCRCE`/`ZCRCQ`/`ZCRCW` 才收尾（`TestRealSZDownloadsToTheChosenFolder` 现在传 320000 字节且逐字节比对）。
+  ② 上传完不退出、光标消失、过一会儿弹下载框，是同一个根因的三个表现：发送端按"每 8 KiB 一帧、帧尾 `ZCRCW`、等 ZACK"发，
+  真 `rz` 对这种形状**每帧回一次 ZRPOS**，我们当失败、重发、再失败，两轮后报"the peer would not take the file"——`rz` 那边只写了个空文件，
+  我们的收尾行（也就是恢复光标的那行）从来没打印过。现在照抄 `sz`：**一帧、1024 字节子包、`ZCRCG` 续、`ZCRCE` 收**，中途不讨 ack，
+  由 `ZEOF` 收尾；`ZRPOS` 只在"文件答案"里认（真要重传时才从那里重来）。`waitWindow`/`errRestart`/`Frame.Window` 随之删除。
+  ③ 上传时间戳 1970-01-01 08:00:15：ZFILE 描述符里 mtime 要**八进制**，我们写了十进制，`%lo` 读到非法位就停在 `0o17`＝15 秒。
+  `File` 补上 `ModTime`/`Mode`，描述符用 `%d %o %o …`（`TestRealRZTakesAnUpload` 现在校验 2021-06-15 12:00 落到对面，200000 字节逐字节一致）。
+  ④ "上传完过一会儿弹下载框"：`rz` 收尾的 ZFIN 会重复发，而我们一次传输结束后不留静默窗口，那份尾巴被 `Scan` 当成新传输的开头，
+  于是 `accept()` 走成下载、弹出选目录框。现在 `run()` 收尾也进 2 秒静默窗（`settleQuiet`，原来只给取消用），
+  `TestLrzszTailAfterATransferStartsNothing` 钉住；失败路径也会 `endBar()` 恢复光标（`TestLrzszBarFailurePutsTheCursorBack`）。
 - （2026-11-20）设置页：`settings_dialog_test.go` 钉住回车续行（旧写法会拼成
   `RED: error|fatalGREEN: info`）、每行颜色落到设置、错色名提示、拖拽改尺寸与夹紧、
   控件右端距边沿 ≥ 滚动条宽度、关键词框常显滚动条、Storage 页最矮高度时折叠处被裁剪且可滚到底。

@@ -81,20 +81,46 @@ func readOffset(b []byte) uint32 {
 // whether the character has to be doubled with a ZDLE. A sender that signs the
 // escaped stream disagrees with every lrzsz build it meets.
 func dataFrame(typ byte, offset uint32, data []byte, kind byte) []byte {
+	return chunkedFrame(typ, offset, data, kind, 0)
+}
+
+// chunkedFrame writes one frame whose payload is a run of subpackets of at most
+// maxSub bytes each: ZCRCG says "the frame goes on", and kind ends it.
+//
+// lrzsz's sz sends a buffer as one frame of 1024-byte subpackets, and its rz
+// reads no other shape: a frame per subpacket, each waiting for its own ack,
+// was answered with "ZRPOS: start again" until the sender gave up.
+func chunkedFrame(typ byte, offset uint32, data []byte, kind byte, maxSub int) []byte {
 	word := escapeForCRC(offsetBytes(offset))
-	body := escapeForCRC(data)
 	// Both checksums sign more than the bytes they run over: the header's
 	// covers the frame type, and the data's covers the kind byte that ends it.
 	// Over the bytes alone, a real rz read every window as damaged.
 	headCRC := CRC16(append([]byte{typ}, offsetBytes(offset)...))
-	dataCRC := CRC16(append(append([]byte{}, data...), kind))
 
-	out := make([]byte, 0, len(word)+len(body)+20)
+	out := make([]byte, 0, len(data)+32)
 	out = append(out, ZPAD, ZDLE, ZBIN, typ)
 	out = append(out, word...)
 	out = append(out, byte(headCRC>>8), byte(headCRC))
-	out = append(out, body...)
-	out = append(out, ZDLE, kind, byte(dataCRC>>8), byte(dataCRC), '\r', '\n')
+	if maxSub <= 0 || len(data) <= maxSub {
+		out = append(out, escapeForCRC(data)...)
+		dataCRC := CRC16(append(append([]byte{}, data...), kind))
+		out = append(out, ZDLE, kind, byte(dataCRC>>8), byte(dataCRC), '\r', '\n')
+		return out
+	}
+	for at := 0; at < len(data); at += maxSub {
+		end := at + maxSub
+		if end > len(data) {
+			end = len(data)
+		}
+		k := byte(ZCRCG)
+		if end == len(data) {
+			k = kind
+		}
+		out = append(out, escapeForCRC(data[at:end])...)
+		dataCRC := CRC16(append(append([]byte{}, data[at:end]...), k))
+		out = append(out, ZDLE, k, byte(dataCRC>>8), byte(dataCRC))
+	}
+	out = append(out, '\r', '\n')
 	return out
 }
 

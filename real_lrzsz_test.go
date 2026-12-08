@@ -21,7 +21,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -85,8 +84,12 @@ func TestRealSZDownloadsToTheChosenFolder(t *testing.T) {
 	if _, err := exec.LookPath("sz"); err != nil {
 		t.Skip("no sz")
 	}
+	// Past one subpacket by a long way: a real sz puts the whole file in one
+	// frame of 1024-byte ZCRCG subpackets, and a receiver that stops at the
+	// first of them saves 1024 bytes of a file of any size.
+	want := variedBytes(320000)
 	src := t.TempDir()
-	if err := os.WriteFile(filepath.Join(src, "give.txt"), []byte("payload\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(src, "give.txt"), want, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	in, out := ptyCmd(t, src, "sz give.txt")
@@ -119,9 +122,19 @@ func TestRealSZDownloadsToTheChosenFolder(t *testing.T) {
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
-	if strings.TrimSpace(string(body)) != "payload" {
-		t.Fatalf("the file holds %q", body)
+	if !bytes.Equal(body, want) {
+		t.Fatalf("the download holds %d bytes of the %d sent", len(body), len(want))
 	}
+}
+
+// variedBytes is a payload of every byte value, including the ones ZMODEM has to
+// escape (0x18, and XON/XOFF) and the ones a text-shaped test never reaches.
+func variedBytes(n int) []byte {
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = byte(i * 7)
+	}
+	return out
 }
 
 // TestRealRZTakesAnUpload runs a real rz against our sender.
@@ -131,8 +144,15 @@ func TestRealRZTakesAnUpload(t *testing.T) {
 	}
 	dir := t.TempDir()    // where rz writes
 	srcDir := t.TempDir() // where the file to send lives
+	// Big enough for many subpackets, and with a timestamp rz has to read out of
+	// our descriptor: written in decimal it arrives as 1970-01-01 08:00:15.
+	want := variedBytes(200000)
 	src := filepath.Join(srcDir, "send.txt")
-	if err := os.WriteFile(src, []byte("hello from goterm\n"), 0o644); err != nil {
+	if err := os.WriteFile(src, want, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	when := time.Date(2021, 6, 15, 12, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(src, when, when); err != nil {
 		t.Fatal(err)
 	}
 	in, out := ptyCmd(t, dir, "rz")
@@ -162,7 +182,14 @@ func TestRealRZTakesAnUpload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rz wrote nothing: %v", err)
 	}
-	if strings.TrimSpace(string(body)) != "hello from goterm" {
-		t.Fatalf("rz wrote %q", body)
+	if !bytes.Equal(body, want) {
+		t.Fatalf("rz wrote %d bytes of the %d sent", len(body), len(want))
+	}
+	st, err := os.Stat(filepath.Join(dir, "send.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.ModTime().UTC(); !got.Equal(when) {
+		t.Fatalf("rz recorded the mtime as %v, want %v", got, when)
 	}
 }

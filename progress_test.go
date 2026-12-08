@@ -62,3 +62,16 @@ func TestLrzszProgressPutsTheCursorBack(t *testing.T) {
 		t.Fatalf("the cursor stays hidden after the transfer: %q", line)
 	}
 }
+
+// TestLrzszBarFailurePutsTheCursorBack: a transfer that ends badly never prints
+// its final line, so nothing else would restore the cursor it hid. The user saw
+// a terminal with no cursor at all, and only closing the tab brought it back.
+func TestLrzszBarFailurePutsTheCursorBack(t *testing.T) {
+	p := newLrzszPeer(&transferConn{})
+	p.progress("<- ")("give.txt", 1, 2, 0, 1)
+	drawn(t, p)
+	p.endBar()
+	if line := drawn(t, p); !strings.Contains(line, "\x1b[?25h") {
+		t.Fatalf("a failed transfer leaves the cursor hidden: %q", line)
+	}
+}
