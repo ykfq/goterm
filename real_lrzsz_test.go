@@ -193,3 +193,99 @@ func TestRealRZTakesAnUpload(t *testing.T) {
 		t.Fatalf("rz recorded the mtime as %v, want %v", got, when)
 	}
 }
+
+// TestRealRZTakesAFileWhoseChecksumNeedsEscaping: a checksum byte among the ones
+// ZMODEM escapes is sent escaped, as lrzsz's zsendline does it. Written raw, a
+// 0x18 in a subpacket's checksum is read as the start of an escape and the frame
+// is damaged; only some files have a checksum like that, which is why they
+// looked like "certain files arrive garbled".
+func TestRealRZTakesAFileWhoseChecksumNeedsEscaping(t *testing.T) {
+	if _, err := exec.LookPath("rz"); err != nil {
+		t.Skip("no rz")
+	}
+	// CRC16 of this payload plus ZCRCE is 0x11b0: the high byte is XON.
+	want := variedBytes(1024)
+	want[1023] = 10
+	dir, srcDir := t.TempDir(), t.TempDir()
+	src := filepath.Join(srcDir, "crc.bin")
+	if err := os.WriteFile(src, want, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in, out := ptyCmd(t, dir, "rz")
+	stream, f := announce(t, out)
+	if f.Type != zmodem.ZRINIT {
+		t.Fatalf("rz announced %d, want ZRINIT", f.Type)
+	}
+	files, err := zmodem.ReadPaths([]string{src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- (&zmodem.Sender{In: stream, Out: in}).SendAfterAsk(files) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("send a file whose checksum needs escaping: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the upload never finished")
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "crc.bin"))
+	if err != nil {
+		t.Fatalf("rz wrote nothing: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("rz wrote %d bytes of the %d sent", len(got), len(want))
+	}
+}
+
+// TestRealRZLeavesWhenTheUploadEnds: the shell comes back as soon as the upload
+// does. lrzsz's rz answers a farewell by purging its input, sending ZFIN and
+// reading 100 ms for "OO" (ackbibi); an "OO" sent before its ZFIN is purged, and
+// rz then repeats its ZFIN every ten seconds — thirty seconds of a prompt that
+// never appears after "upload complete".
+func TestRealRZLeavesWhenTheUploadEnds(t *testing.T) {
+	if _, err := exec.LookPath("rz"); err != nil {
+		t.Skip("no rz")
+	}
+	dir, srcDir := t.TempDir(), t.TempDir()
+	src := filepath.Join(srcDir, "bye.txt")
+	if err := os.WriteFile(src, []byte("goodbye\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("script", "-qfec", "rz", "/dev/null")
+	cmd.Dir = dir
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Skipf("script: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	stream, f := announce(t, out)
+	if f.Type != zmodem.ZRINIT {
+		t.Fatalf("rz announced %d, want ZRINIT", f.Type)
+	}
+	files, err := zmodem.ReadPaths([]string{src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&zmodem.Sender{In: stream, Out: in}).SendAfterAsk(files); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	done := make(chan struct{})
+	go func() { _, _ = cmd.Process.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("rz is still here five seconds after the upload finished: its farewell went unanswered")
+	}
+}

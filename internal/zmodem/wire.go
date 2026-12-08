@@ -88,10 +88,11 @@ func dataFrame(typ byte, offset uint32, data []byte, kind byte) []byte {
 // how lrzsz's sz says ZEOF: PAD ZDLE ZBIN type <word> CRC.
 func binaryHeader(typ byte, word uint32) []byte {
 	headCRC := CRC16(append([]byte{typ}, offsetBytes(word)...))
-	out := make([]byte, 0, 11)
-	out = append(out, ZPAD, ZDLE, ZBIN, typ)
+	out := make([]byte, 0, 13)
+	out = append(out, ZPAD, ZDLE, ZBIN)
+	out = append(out, escapeForCRC([]byte{typ})...)
 	out = append(out, escapeForCRC(offsetBytes(word))...)
-	return append(out, byte(headCRC>>8), byte(headCRC))
+	return append(out, escapeForCRC([]byte{byte(headCRC >> 8), byte(headCRC)})...)
 }
 
 // trailer is what follows a subpacket's checksum. zm.c sends an XON after a
@@ -135,11 +136,14 @@ func chunkedFrame(typ byte, offset uint32, data []byte, kind byte, maxSub int) [
 // together with the frame type.
 func dataHeader(typ byte, offset uint32) []byte {
 	headCRC := CRC16(append([]byte{typ}, offsetBytes(offset)...))
-	out := make([]byte, 0, 11)
-	out = append(out, ZPAD, ZDLE, ZBIN, typ)
+	out := make([]byte, 0, 13)
+	out = append(out, ZPAD, ZDLE, ZBIN)
+	// lrzsz sends the type and the checksum through zsendline as well: a type of
+	// 0x0d (ZCRC) or a checksum byte among the escaped values would otherwise
+	// break the header exactly as it broke the subpacket trailer.
+	out = append(out, escapeForCRC([]byte{typ})...)
 	out = append(out, escapeForCRC(offsetBytes(offset))...)
-	out = append(out, byte(headCRC>>8), byte(headCRC))
-	return out
+	return append(out, escapeForCRC([]byte{byte(headCRC >> 8), byte(headCRC)})...)
 }
 
 // subpacket is one run of data inside a frame: escaped bytes, then the kind
@@ -149,8 +153,13 @@ func subpacket(data []byte, kind byte) []byte {
 	crc := CRC16(append(append([]byte{}, data...), kind))
 	out := make([]byte, 0, len(data)+6)
 	out = append(out, escapeForCRC(data)...)
-	out = append(out, ZDLE, kind, byte(crc>>8), byte(crc))
-	return out
+	out = append(out, ZDLE, kind)
+	// The checksum bytes are escaped like the data they sign: lrzsz writes them
+	// with zsendline, and a CRC byte of 0x18 arrives as an escape prefix that
+	// eats the byte after it — the frame is then damaged and the whole file is
+	// asked for again. Only some files have a checksum like that, which is why
+	// it looked like "certain files arrive garbled".
+	return append(out, escapeForCRC([]byte{byte(crc >> 8), byte(crc)})...)
 }
 
 // escapeForCRC is the transmitted form of a run of bytes: the DLEs a peer has

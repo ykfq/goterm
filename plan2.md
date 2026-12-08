@@ -218,6 +218,16 @@
   根因是窗口只从**连接建立时间**起算：开着超过一个窗口就永远处于"已到期"，于是任何一次重新装填（改设置、传输结束）都会让**每个**会话立刻各发一次回车。
   另修 `!opts.On` 分支只听 `stop` 不听 `wake`，导致开关从关到开最多要等 5 秒才生效（与 `setNudge` 注释承诺相反）。
   `TestAFreshlyUsedSessionIsNotTypedInto`、`TestEachSessionKeepsItsOwnWindow` 钉住（两条在修复前都红）。
+- （2026-12-08）上传成功后**光标空转三十秒才回到 shell**，且**个别 zip 上传失败并刷出一屏乱码**。两条都在本机复现并定位：
+  ① **CRC 字节没转义**：lrzsz 的 `zsendline()` 连子包/头部的**校验和字节**都过转义表，而我们把它们原样写出。校验和里只要出现
+  `0x18/0x10/0x11/0x13/0x0d` 等被转义的值，对方就把它当转义前缀，整帧判坏 → 请求重传 → 我们整文件重发 → 最终 EOF，
+  剩下没写完的 ZMODEM 字节被远端 shell 回显，就是用户看到的那屏乱码。**只有部分文件**的校验和长这样，所以是"个别文件"。
+  造一个 1024 字节载荷使其 `CRC16(data+ZCRCE)=0x11b0`（高字节是 XON），真 `rz` 当场拒收（`the peer would not take the file`）；
+  修好后逐字节一致（`TestRealRZTakesAFileWhoseChecksumNeedsEscaping`）。头部的 type 字节与 CRC 同样补上转义。
+  ② **道别顺序反了**：`rz` 的 `ackbibi` 是"**先 purge 输入** → 发 ZFIN → 只等 100ms 读 `OO`"。我们抢在它 ZFIN 之前发 `OO`，
+  正好被那次 purge 清掉，于是它按 10 秒一次重发 ZFIN，三次共 **30 秒**才放弃——实测发送端 0.6ms 返回、`rz` **30.002s** 才退出。
+  改回 `sz` 的 `saybibi` 顺序（发 ZFIN → **收到它的 ZFIN** → 回 `OO`），实测 `rz` **2ms** 退出
+  （`TestRealRZLeavesWhenTheUploadEnds` 用 5 秒上界钉住）。上一轮"不等对端 ZFIN"的判断因此推翻：真正的问题不是等，而是顺序。
 - （2026-12-08）上传**成功后**仍不退出，十多秒后二次弹"Choose the folder to save into"，取消才结束（用户实录）。
   读到 `lrz.c` 的 `ackbibi()` 就清楚了：`rz` 收完文件回 **ZFIN + 两个字面字符 `OO`**，而且**听不到 `OO` 就每 100ms 重发一次 ZFIN**；
   `lsz.c` 的 `saybibi()` 正是"发 ZFIN → 收到对端 ZFIN → 回 `OO`"。我们从没回过 `OO`，于是 `rz` 一直活着、一直重发 ZFIN，
