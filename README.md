@@ -45,9 +45,12 @@ This branch (`mygo-native`) replaces the 1.4.0 Wails/Vue/xterm frontend. What wo
   (UTF-8/GB18030/Big5/Shift_JIS), select-to-copy, double-click word separators, idle hours, data
   directory.
 
-Not ported yet (tracked in [plan2.md](plan2.md)): MobaXterm `.msyn` import,
-the known-hosts review beyond listing/forgetting, and resizing the scrollback of an open terminal
-(reconnect applies it).
+**MobaXterm syntax files** import too: Settings → Behavior → *Import .msyn…* reads one as regular
+expressions, keeps every branch that compiles and lists the ones that do not — those files are .NET
+regexes and a damaged one is normal.
+
+Not ported yet (tracked in [plan2.md](plan2.md)): resizing the scrollback of an open terminal
+(reconnect applies it; the terminal engine has no call for it).
 
 ## Build
 

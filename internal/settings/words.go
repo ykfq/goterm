@@ -22,6 +22,13 @@ var KeywordColours = []string{
 	"RED", "GREEN", "YELLOW", "BLUE", "MAGENTA", "CYAN", "WHITE", "GREY", "BLACK",
 }
 
+// PatternRule is one rule imported from a MobaXterm .msyn file: a colour name
+// from that file and the regular expression it colours.
+type PatternRule struct {
+	Colour  string `json:"colour"`
+	Pattern string `json:"pattern"`
+}
+
 // WordRule is one parsed line of the keyword field: a colour, and the words it
 // colours. Colour is empty for the default colour.
 type WordRule struct {

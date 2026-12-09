@@ -245,3 +245,35 @@ func TestTheStoragePageScrollsInsteadOfSpilling(t *testing.T) {
 		t.Fatalf("the end of the page is still outside the panel: %.0f > %.0f", export.Y+export.H, bottom)
 	}
 }
+
+// TestImportingAMSYNFileStoresAndApplies: the import reads the file, keeps the
+// branches that compile, tells the user what it skipped, and leaves the rules on
+// disk for the next start — the part of the import a dialog cannot be trusted to
+// exercise.
+func TestImportingAMSYNFileStoresAndApplies(t *testing.T) {
+	t.Setenv("GOTERM_DIR", t.TempDir())
+	app, err := NewApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	app.importMSYNAt("internal/msyn/testdata/sample.msyn")
+	if len(app.prefs.MSYN) < 20 {
+		t.Fatalf("imported %d rules, want the sample's twenty-odd", len(app.prefs.MSYN))
+	}
+	if app.prefs.MSYNName != "Custom: sample keywords" {
+		t.Fatalf("file name = %q", app.prefs.MSYNName)
+	}
+	if len(app.msynSkipped) == 0 {
+		t.Fatal("the sample's uncompilable branches were not reported")
+	}
+	if !strings.HasPrefix(app.msynNotice, "Imported ") {
+		t.Fatalf("notice = %q", app.msynNotice)
+	}
+	saved := settings.Load(app.configPath)
+	if len(saved.MSYN) != len(app.prefs.MSYN) || saved.MSYNName != app.prefs.MSYNName {
+		t.Fatalf("saved %d rules as %q, want %d as %q",
+			len(saved.MSYN), saved.MSYNName, len(app.prefs.MSYN), app.prefs.MSYNName)
+	}
+}

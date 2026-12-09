@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/ykfq/goterm/internal/appdir"
 	"github.com/ykfq/goterm/internal/encode"
+	"github.com/ykfq/goterm/internal/msyn"
 	"github.com/ykfq/goterm/internal/settings"
 )
 
@@ -194,6 +197,30 @@ func (a *App) settingsBehaviour(c *ui.Context) {
 			}
 			ui.Text(c, "Matched case-insensitively. ASCII words match whole words only; anything else matches as written. Built-in colours win where they already matched.").
 				FontSize(11).TextColor(c.Theme().TextMuted)
+
+			ui.Field(c, "MobaXterm syntax file", func() {
+				if ui.Button(c, "Import .msyn…").Clicked() {
+					a.importMSYN()
+				}
+				if len(a.prefs.MSYN) > 0 {
+					ui.Text(c, fmt.Sprintf("%d rule(s) from %s", len(a.prefs.MSYN), a.prefs.MSYNName)).
+						FontSize(11).TextColor(c.Theme().TextMuted)
+					if ui.Button(c, "Remove").Clicked() {
+						a.prefs.MSYN = nil
+						a.prefs.MSYNName = ""
+						a.msynNotice, a.msynSkipped = "", nil
+						a.applySettings()
+					}
+				}
+			})
+			ui.Text(c, "Reads a .msyn file as regular expressions: every colour keeps the branches that compile, and one that does not is listed instead of stopping the import.").
+				FontSize(11).TextColor(c.Theme().TextMuted)
+			if a.msynNotice != "" {
+				ui.Text(c, a.msynNotice).FontSize(11).TextColor(c.Theme().TextMuted)
+			}
+			for _, why := range a.msynSkipped {
+				ui.Text(c, "· "+why).FontSize(10).TextColor(c.Theme().Danger)
+			}
 
 			ui.Field(c, "Double-click word separators", func() {
 				input := ui.TextInput(c, &a.prefs.WordSeparators).Label("Word separators")
@@ -682,4 +709,48 @@ func (a *App) aboutDialog(c *ui.Context) {
 			})
 		})
 	})
+}
+
+// importMSYN reads a MobaXterm syntax file into highlight rules. Every branch is
+// compiled on its own — those files are .NET regexes and often damaged — so one
+// broken branch costs a report line, never the file.
+func (a *App) importMSYN() {
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:  a.win,
+			Title:   "Import MobaXterm syntax",
+			Filters: []mygo.FileFilter{{Name: "MobaXterm syntax", Extensions: []string{"msyn"}}},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		a.post(func() { a.importMSYNAt(paths[0]) })
+	}()
+}
+
+// importMSYNAt is the import without the dialog: read, parse, keep what
+// compiled, and hand the rules to every open tab.
+func (a *App) importMSYNAt(path string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		a.msynNotice = "Could not read " + path + ": " + err.Error()
+		a.win.Invalidate()
+		return
+	}
+	rules, name, skipped := msyn.Parse(data)
+	imported := make([]settings.PatternRule, 0, len(rules))
+	for _, r := range rules {
+		imported = append(imported, settings.PatternRule{Colour: r.Colour, Pattern: r.Pattern})
+	}
+	if name == "" {
+		name = filepath.Base(path)
+	}
+	a.prefs.MSYN = imported
+	a.prefs.MSYNName = name
+	a.msynSkipped = skipped
+	a.msynNotice = fmt.Sprintf("Imported %d rule(s) from %s", len(imported), name)
+	if len(skipped) > 0 {
+		a.msynNotice += fmt.Sprintf("; %d branch(es) did not compile", len(skipped))
+	}
+	a.applySettings() // saves, and hands the rules to every open tab
 }

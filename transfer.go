@@ -18,6 +18,7 @@ import (
 	"github.com/ykfq/goterm/internal/appdir"
 	"github.com/ykfq/goterm/internal/encode"
 	"github.com/ykfq/goterm/internal/highlight"
+	"github.com/ykfq/goterm/internal/settings"
 	"github.com/ykfq/goterm/internal/sshx"
 	"github.com/ykfq/goterm/internal/zmodem"
 )
@@ -265,6 +266,9 @@ func (c *transferConn) SetHighlight(on bool) { c.hl.SetEnabled(on) }
 // SetWords pushes the user's custom highlight keywords to this tab's stream,
 // effective from the next line and without rebuilding anything.
 func (c *transferConn) SetWords(words []string) { c.hl.SetWords(words) }
+
+// SetPatterns applies the rules imported from a MobaXterm syntax file.
+func (c *transferConn) SetPatterns(rules []settings.PatternRule) { c.hl.SetPatterns(rules) }
 
 // SetEncoding switches the remote-output decoder without rebuilding the
 // terminal. A character split across the switch can be lost; the next one

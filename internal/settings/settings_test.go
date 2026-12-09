@@ -25,6 +25,11 @@ func TestSaveThenLoadRoundTrips(t *testing.T) {
 	want.Encoding = "gb18030"
 	want.CopyOnSelect = false
 	want.HighlightWords = []string{"OOM", "内存不足", "backup failed"}
+	want.MSYN = []PatternRule{
+		{Colour: "Red", Pattern: "(?i)(refused|failed)"},
+		{Colour: "Underline", Pattern: `(?i)(https?://\S+)`},
+	}
+	want.MSYNName = "Custom: sample keywords"
 	if err := want.Save(path); err != nil {
 		t.Fatal(err)
 	}

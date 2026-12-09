@@ -426,6 +426,8 @@ func sgrForColour(name string) string {
 		return grey
 	case "BLACK":
 		return black
+	case "UNDERLINE":
+		return urlSGR
 	}
 	if hex, ok := strings.CutPrefix(name, "#"); ok {
 		if sgr, ok := truecolor(hex); ok {

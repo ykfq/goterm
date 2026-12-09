@@ -105,6 +105,10 @@ type Settings struct {
 	// included) matches as a substring, because those scripts have no spaces
 	// to bound a word with.
 	HighlightWords []string `json:"highlightWords,omitempty"`
+	// MSYN are the rules last imported from a MobaXterm syntax file, and MSYNName
+	// the file they came from, so the settings page can say what is in effect.
+	MSYN     []PatternRule `json:"msyn,omitempty"`
+	MSYNName string        `json:"msynName,omitempty"`
 	// SettingsWidth and SettingsHeight are the settings dialog's size in DIPs,
 	// remembered from the last time its corner was dragged.
 	SettingsWidth  float32 `json:"settingsWidth,omitempty"`

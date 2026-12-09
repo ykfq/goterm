@@ -23,10 +23,13 @@
 package highlight
 
 import (
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
+
+	"github.com/ykfq/goterm/internal/settings"
 )
 
 // Anything bigger than this is a paste or a cat of a big file: skip the scan.
@@ -86,6 +89,10 @@ type Highlighter struct {
 	// so the slice is swapped whole under wordsMu and read once per line.
 	wordsMu sync.Mutex
 	words   []wordRule
+	// patterns are the rules imported from a .msyn file. Same swap-under-lock
+	// discipline as the words, and the same rule loses to colour the program
+	// already put there.
+	patterns []rule
 
 	// Scratch buffers, reused across lines to keep large outputs allocation
 	// free once the terminal has seen its widest line.
@@ -123,6 +130,30 @@ func (h *Highlighter) SetWords(words []string) {
 	// an open program colour leak until the next sequence arrives.
 	h.wordsMu.Lock()
 	h.words = rules
+	h.wordsMu.Unlock()
+}
+
+// SetPatterns replaces the rules imported from a MobaXterm .msyn file. A
+// pattern that does not compile is dropped here rather than in the terminal: the
+// import already told the user which ones those were, and a hand-edited settings
+// file must not take the output down with it.
+func (h *Highlighter) SetPatterns(rules []settings.PatternRule) {
+	compiled := make([]rule, 0, len(rules))
+	for _, r := range rules {
+		re, err := regexp.Compile(r.Pattern)
+		if err != nil {
+			continue
+		}
+		group := 0
+		if re.NumSubexp() > 0 {
+			// A .msyn branch usually wraps the words it wants in one group and
+			// the boundary around them in the rest: colour the group.
+			group = 1
+		}
+		compiled = append(compiled, rule{re: re, group: group, sgr: sgrForColour(r.Colour)})
+	}
+	h.wordsMu.Lock()
+	h.patterns = compiled
 	h.wordsMu.Unlock()
 }
 
@@ -300,9 +331,13 @@ func (h *Highlighter) paintLine(line string) string {
 	}
 	h.wordsMu.Lock()
 	words := h.words
+	patterns := h.patterns
 	h.wordsMu.Unlock()
 	if len(words) > 0 {
 		applyWords(line, words, mask, &h.edits)
+	}
+	if len(patterns) > 0 {
+		applySet(line, patterns, mask, &h.edits)
 	}
 	if len(h.edits) == 0 {
 		return line

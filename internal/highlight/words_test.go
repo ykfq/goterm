@@ -3,6 +3,8 @@ package highlight
 import (
 	"strings"
 	"testing"
+
+	"github.com/ykfq/goterm/internal/settings"
 )
 
 // The user's own keywords ride the same rules as the built-ins: they colour
@@ -141,5 +143,52 @@ func TestColouredWordsStillBowToTheProgram(t *testing.T) {
 	got := string(h.Process([]byte("\x1b[42merror: already green\x1b[0m\n")))
 	if strings.Contains(got, brightRed) {
 		t.Fatalf("a user colour overpainted the program's: %q", got)
+	}
+}
+
+// TestImportedPatternsColourTheirGroup: a .msyn branch usually wraps its words
+// in one group and its boundary in the rest, so the group is what gets coloured.
+// An imported rule never repaints text the program coloured itself.
+func TestImportedPatternsColourTheirGroup(t *testing.T) {
+	h := New()
+	h.SetPatterns([]settings.PatternRule{
+		{Colour: "Red", Pattern: `(?i)[^a-z](refused|failed)[^a-z]`},
+		{Colour: "Green", Pattern: `(?i)link`},
+	})
+	got := h.paintLine("the connection failed here and the link is fine")
+	plain := stripSGR(got)
+	if plain != "the connection failed here and the link is fine" {
+		t.Fatalf("text changed: %q", plain)
+	}
+	if !strings.Contains(got, brightRed+"failed"+reset) {
+		t.Fatalf("the group was not coloured red: %q", got)
+	}
+	if !strings.Contains(got, brightGreen+"link"+reset) {
+		t.Fatalf("a rule without a group colours its whole match: %q", got)
+	}
+}
+
+// TestABrokenImportedPatternIsDropped: a hand-edited settings file must not take
+// the output down with it; the import already reported the branch as broken.
+func TestABrokenImportedPatternIsDropped(t *testing.T) {
+	h := New()
+	h.SetPatterns([]settings.PatternRule{
+		{Colour: "Red", Pattern: "unbalanced)"},
+		{Colour: "Green", Pattern: "fine"},
+	})
+	if got := h.paintLine("fine"); !strings.Contains(got, brightGreen+"fine"+reset) {
+		t.Fatalf("the good rule stopped working: %q", got)
+	}
+}
+
+// TestAnImportedRuleLosesToTheProgramsColour: a line the program already coloured
+// is replayed untouched, imported rules or not. The decision is made in Process,
+// which is why this goes through it rather than straight to paintLine.
+func TestAnImportedRuleLosesToTheProgramsColour(t *testing.T) {
+	h := New()
+	h.SetPatterns([]settings.PatternRule{{Colour: "Red", Pattern: "(?i)failed"}})
+	line := "\x1b[32mfailed\x1b[0m\n"
+	if got := string(h.Process([]byte(line))); got != line {
+		t.Fatalf("the imported rule repainted a coloured line: %q", got)
 	}
 }

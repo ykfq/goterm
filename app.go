@@ -92,6 +92,11 @@ type App struct {
 	// loop already serializes; this pair is the one that crosses.
 	promptMu sync.Mutex
 
+	// msynNotice and msynSkipped are what the last .msyn import said: the count
+	// it kept, and one line per branch that did not compile.
+	msynNotice  string
+	msynSkipped []string
+
 	confirm  *Confirm
 	pasteAsk *PasteAsk
 	vault    *Vault
@@ -749,6 +754,7 @@ func (a *App) startTerminal(t *Tab) {
 	}
 	conn.SetHighlight(a.prefs.Highlight)
 	conn.SetWords(a.prefs.HighlightWords)
+	conn.SetPatterns(a.prefs.MSYN)
 	// The tab bar marks every tab but the one being looked at. The check runs
 	// on the terminal's read goroutine, so it touches only atomics.
 	conn.tick = func() {
@@ -980,6 +986,11 @@ func (a *App) applySettings() {
 		}
 		if sw, ok := t.Conn.(interface{ SetWords([]string) }); ok {
 			sw.SetWords(a.prefs.HighlightWords)
+		}
+		if sw, ok := t.Conn.(interface {
+			SetPatterns([]settings.PatternRule)
+		}); ok {
+			sw.SetPatterns(a.prefs.MSYN)
 		}
 	}
 	if err := a.prefs.Save(a.configPath); err != nil {

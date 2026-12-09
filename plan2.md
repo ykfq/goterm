@@ -154,7 +154,7 @@
 **尚未落地**
 
 - P4：回看大小对已开终端需重连（终端库没有运行时 setter）。
-- 高亮 `.msyn` 导入（自定义关键字已落地；`.msyn` 文件解析仍未做，内置 + 自定义已覆盖日常）。
+- 高亮 `.msyn` 导入已落地（见下方台账）；自定义关键字与导入的规则都会让位于程序自己画的颜色。
 - P5：automation 端到端脚本、CI 首次全量验证。
 
 **验证记录**
@@ -218,6 +218,17 @@
   根因是窗口只从**连接建立时间**起算：开着超过一个窗口就永远处于"已到期"，于是任何一次重新装填（改设置、传输结束）都会让**每个**会话立刻各发一次回车。
   另修 `!opts.On` 分支只听 `stop` 不听 `wake`，导致开关从关到开最多要等 5 秒才生效（与 `setNudge` 注释承诺相反）。
   `TestAFreshlyUsedSessionIsNotTypedInto`、`TestEachSessionKeepsItsOwnWindow` 钉住（两条在修复前都红）。
+- （2026-12-09）`.msyn` 导入做完了，并且是照 1.x 的设计（`docs/DECISIONS.md` 里那条）来的：
+  新包 `internal/msyn` —— INI 读取（`Red=`/`Green=`…，`CaseSensitive=1` 时不加 `(?i)`）；编码 **UTF-8 优先、否则 Windows-1252**，
+  保证正则里的 ASCII 逐字节不变；`Split` 只在**顶层** `|` 切分支（括号、字符类、转义里的 `|` 留在分支内）；每条分支单独编译，
+  能编译的成为规则，编译不过的按"颜色: 原因"报出来，一条坏分支不影响整份文件。
+  设置里新增 `msyn`（`[]PatternRule{colour, pattern}`）与 `msynName` 持久化；`highlight.SetPatterns` 把规则编译进高亮器，
+  **有捕获组就只染第 1 组**（.msyn 习惯把词包在一组里、把边界放在组外），没有组就染整个匹配；顺序在自定义关键字之后，
+  因此和关键字一样让位于程序自己画的颜色与内置规则；`Underline` 映射成下划线（我们的 `urlSGR`）。
+  界面：设置 → 行为 → **Import .msyn…**，导入后显示"已导入 N 条规则（来自 <名字>）"，以及逐条未能编译的分支；另有 **Remove**。
+  用你给的样本实测：**22 条规则通过、5 条被拒**（Go 的引擎不支持 `(?=…)`/`(?[` 这类 .NET 写法，另有两处括号不配对）。
+  测试：`internal/msyn`（顶层切分、损坏分支、大小写、1252 回退、样本文件 22/5）、高亮（组着色、坏规则丢弃、让位给程序颜色）、
+  设置往返、应用层导入（落盘 + 提示 + 跳过清单）、以及**真终端**集成测试（容器里跑，含样本文件）。
 - （2026-12-08）让测试跑"真正的 UI 循环"：没有窗口时 `post` 不再**内联执行**，而是排队，由下一次 `view()`（也就是测试里的
   `tt.Frame()`）在这个协程上一次性排空——这正是窗口循环在生产里的语义。于是"后台协程写、窗口读"在测试里也不再是竞态，
   `-race` 才第一次有意义：根包从 **10 处 data race、2 个用例失败** 变成**连跑三轮 0 race 0 失败**。
@@ -362,7 +373,7 @@
 | GPU 渲染 | mygo D3D11/Metal/OpenGL，VT 自绘 | ✅ |
 | 关键字高亮（MobaXterm filter） | `internal/highlight`：只装饰“不含 ESC 的纯文本行”；`colourSeen` 记住程序是否自己上过色，上过就让位（`vim`/`top`），没上过就照常着色（`cat`/`tail`/`head`/`ps`/`tee`/`less`） | ✅ |
 | `grep --color` 不覆盖 | 程序自己设置了前景/背景/反显时，该行不再注入颜色；粗体/下划线仍可叠加 | ✅ |
-| 自定义关键字 / `.msyn` 导入 | 内置 shell/bash/syslog/nginx/data/words 规则；自定义关键字走 `highlightWords`，每行 `颜色: 词1|词2`（颜色名或 `#RRGGBB`，不写用默认色，旧格式兼容），设置页逐行编辑、回车续行、即时生效；`.msyn` 导入未做 | ✅ |
+| 自定义关键字 / `.msyn` 导入 | 内置 shell/bash/syslog/nginx/data/words 规则；自定义关键字走 `highlightWords`，每行 `颜色: 词1|词2`（颜色名或 `#RRGGBB`，不写用默认色，旧格式兼容），设置页逐行编辑、回车续行、即时生效；`.msyn` 导入（设置 → 行为 → Import .msyn…）：按 MobaXterm 的 INI 读入，每色一条大正则，**顶层** `|` 才切分支（组/字符类/转义里的不算），逐条编译、能编的留下、编不过的列出来；UTF-8 优先、否则 Windows-1252 | ✅ |
 | 字体只列等宽 | `internal/fonts` 不变，`ui.RegisterFont`/`terminal.Font` | ✅ |
 | 单词分隔符可配 | `Options.WordSeparators`（mygo fork）：双击按 Ghostty 的"全分隔符/全非分隔符"规则选词，分隔符列表由应用给出；空=Ghostty 默认；运行中 `SetWordSeparators` 即时生效；双击拖动仍按整词、三击仍选整行。设置 → 行为 里可编辑，默认列表含空格与制表符 | ✅ |
 | 自定义背景色 / 主题 | `terminal.Theme` + Ghostty 主题列表 | 🚧 |

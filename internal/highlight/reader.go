@@ -1,6 +1,10 @@
 package highlight
 
-import "io"
+import (
+	"io"
+
+	"github.com/ykfq/goterm/internal/settings"
+)
 
 // Reader decorates a byte stream on its way to the terminal. It can be switched
 // off while a session runs; switching never rebuilds the terminal or the SSH
@@ -28,6 +32,9 @@ func (r *Reader) SetEnabled(on bool) { r.h.SetEnabled(on) }
 // SetWords replaces the user's custom highlight keywords, effective from the
 // next line of output.
 func (r *Reader) SetWords(words []string) { r.h.SetWords(words) }
+
+// SetPatterns replaces the rules imported from a .msyn file.
+func (r *Reader) SetPatterns(rules []settings.PatternRule) { r.h.SetPatterns(rules) }
 
 func (r *Reader) Read(p []byte) (int, error) {
 	for len(r.out) == 0 {
