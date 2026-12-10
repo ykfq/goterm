@@ -47,7 +47,7 @@
 要求：Go 1.27.3 或更高。不需要别的。
 
 ```powershell
-go build -o bin\goterm.exe .
+go build -tags=mygo_nowebview -o bin\goterm.exe .
 .\bin\goterm.exe
 ```
 
@@ -55,9 +55,14 @@ go build -o bin\goterm.exe .
 `%LOCALAPPDATA%\mygo\natives` 并校验哈希。要生成发布用的包：
 
 ```powershell
+$env:GOFLAGS='-tags=mygo_nowebview'
 go tool mygo build -platform windows/amd64 -o out -skip-installer
 # out\windows-amd64\GoTerm.exe + ghostty-vt.dll
 ```
+
+`mygo_nowebview` 让 Windows 可执行文件不再包含 WebView2 加载器。界面本来就
+只用 mygo 原生绘制，所以功能不变；去掉的代码与字符串正是杀毒软件启发式容易
+误判为浏览器引擎的那部分。
 
 发布流水线会把这两个文件、许可证与校验和打成 zip。
 

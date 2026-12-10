@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -71,6 +72,34 @@ func TestSFTPPanelRendersAndSelectsARow(t *testing.T) {
 	tt.Frame()
 	if panel.Selected != "/srv/data/report.pdf" {
 		t.Fatalf("clicking the row selected %q", panel.Selected)
+	}
+}
+
+// TestSFTPPanelBuildsOnlyVisibleRows pins why the panel uses a List: a folder
+// of thousands of names costs only the rows on screen.
+func TestSFTPPanelBuildsOnlyVisibleRows(t *testing.T) {
+	app, err := NewApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	entries := make([]sftpx.Entry, 5000)
+	for i := range entries {
+		name := fmt.Sprintf("file-%04d.txt", i)
+		entries[i] = sftpx.Entry{Name: name, Path: "/srv/many/" + name}
+	}
+	panel := &SFTPPanel{Open: true, Path: "/srv/many", Entries: entries}
+	tab := &Tab{ID: "files", Title: "files", Status: StatusConnected, SFTP: panel}
+	app.tabs = []*Tab{tab}
+	app.active = 0
+
+	tt := ui.NewTester(app.view, 1200, 800)
+	if !tt.HasText("file-0000.txt") {
+		t.Fatal("the first row is missing")
+	}
+	if tt.HasText("file-4999.txt") {
+		t.Fatal("a row far outside the view was built")
 	}
 }
 

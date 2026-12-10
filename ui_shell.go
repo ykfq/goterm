@@ -54,7 +54,7 @@ func (a *App) view(c *ui.Context) {
 			split := ui.Split(c, &a.prefs.SidebarWidth,
 				func() { a.sidebar(c) },
 				func() { a.main(c) },
-			).Fill().SplitReset(268)
+			).Fill().SplitReset(268).SplitLimits(ui.SplitLimits{FirstMin: 180, FirstMax: 520})
 			if split.Changed() {
 				a.prefs.Save(a.configPath)
 			}

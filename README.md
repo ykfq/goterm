@@ -57,7 +57,7 @@ Not ported yet (tracked in [plan2.md](plan2.md)): resizing the scrollback of an 
 Requirements: Go 1.27.3 or later. Nothing else.
 
 ```powershell
-go build -o bin\goterm.exe .
+go build -tags=mygo_nowebview -o bin\goterm.exe .
 .\bin\goterm.exe
 ```
 
@@ -65,9 +65,14 @@ A program not built by the mygo CLI downloads `libghostty-vt` once into
 `%LOCALAPPDATA%\mygo\natives` and verifies its hash. To package the app the way releases are made:
 
 ```powershell
+$env:GOFLAGS='-tags=mygo_nowebview'
 go tool mygo build -platform windows/amd64 -o out -skip-installer
 # out\windows-amd64\GoTerm.exe + ghostty-vt.dll
 ```
+
+`mygo_nowebview` leaves WebView2's loader out of the Windows executable. The
+app draws native UI only, so nothing else changes: the code and strings it
+drops are the kind antivirus heuristics mistake for a browser engine.
 
 The release workflow builds a zip with both files, the licence and checksums.
 

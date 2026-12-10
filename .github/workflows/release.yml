@@ -93,6 +93,11 @@ jobs:
           go test ./...
 
       - name: Build
+        env:
+          # The app shows native UI only: leave WebView2's loader out of the
+          # Windows executable, and with it the strings antivirus heuristics
+          # read as a browser engine.
+          GOFLAGS: -tags=mygo_nowebview
         run: go tool mygo build -platform windows/amd64 -o out -skip-installer
 
       - name: Package

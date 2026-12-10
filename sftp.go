@@ -24,6 +24,7 @@ type SFTPPanel struct {
 	Busy     bool
 	Err      string
 	Progress string
+	List     ui.ListState
 
 	NewFolder bool
 	Renaming  bool
@@ -98,6 +99,9 @@ func (a *App) sftpList(t *Tab, dir string) {
 			if err != nil {
 				st.Err = friendlyError(err)
 			} else {
+				if st.Path != listing.Path {
+					st.List = ui.ListState{}
+				}
 				st.Path = listing.Path
 				st.Entries = listing.Entries
 				st.Selected = ""
@@ -370,7 +374,26 @@ func (a *App) sftpView(c *ui.Context, t *Tab) {
 		if st.Err != "" {
 			ui.Text(c, st.Err).FontSize(11).TextColor(c.Theme().Danger).Padding(4, 10)
 		}
-		ui.Scroll(c).Grow(1).Children(func() {
+		// A List builds only the rows in view: a folder can hold thousands of
+		// names, and every frame used to build all of them.
+		chosen := -1
+		for i, e := range st.Entries {
+			if e.Path == st.Selected {
+				chosen = i
+				break
+			}
+		}
+		rows := len(st.Entries)
+		if st.Loading {
+			rows = 0
+		}
+		st.List.Key = func(i int) any { return st.Entries[i].Path }
+		st.List.Label = func(i int) string { return st.Entries[i].Name }
+		st.List.Selected = &chosen
+		st.List.SelectionColor = c.Theme().SurfacePressed
+		list := ui.List(c, &st.List, rows, func(i int) {
+			a.sftpRow(c, t, st, st.Entries[i])
+		}).Grow(1).Children(func() {
 			if st.Loading {
 				ui.Row(c).Padding(12).Gap(8).Children(func() {
 					ui.Spinner(c)
@@ -378,14 +401,19 @@ func (a *App) sftpView(c *ui.Context, t *Tab) {
 				})
 				return
 			}
-			if len(st.Entries) == 0 {
-				ui.Text(c, "Empty folder.").FontSize(12).TextColor(c.Theme().TextMuted).Padding(12)
-				return
-			}
-			for _, e := range st.Entries {
-				a.sftpRow(c, t, st, e)
-			}
+			ui.Text(c, "Empty folder.").FontSize(12).TextColor(c.Theme().TextMuted).Padding(12)
 		})
+		if (list.Changed() || list.Submitted()) && chosen >= 0 {
+			st.Selected = st.Entries[chosen].Path
+		}
+		if list.Submitted() && chosen >= 0 {
+			e := st.Entries[chosen]
+			if e.Dir {
+				a.post(func() { a.sftpList(t, e.Path) })
+			} else {
+				a.sftpPickDownload(t, e)
+			}
+		}
 		footer := st.Progress
 		if footer == "" && st.Path != "" {
 			footer = st.Path
@@ -403,12 +431,7 @@ func (a *App) sftpView(c *ui.Context, t *Tab) {
 }
 
 func (a *App) sftpRow(c *ui.Context, t *Tab, st *SFTPPanel, e sftpx.Entry) {
-	row := ui.Row(c.Key("sftp-"+e.Path)).Padding(4, 8).Gap(6).Radius(4).Focusable()
-	if st.Selected == e.Path {
-		row.Background(c.Theme().SurfacePressed)
-	} else if row.Hovered() {
-		row.Background(c.Theme().SurfaceHover)
-	}
+	row := ui.Row(c).Padding(4, 8).Gap(6)
 	row.Children(func() {
 		icon := "▪"
 		colour := c.Theme().TextMuted
@@ -422,16 +445,6 @@ func (a *App) sftpRow(c *ui.Context, t *Tab, st *SFTPPanel, e sftpx.Entry) {
 			ui.Text(c, humanSize(e.Size)).FontSize(10).TextColor(c.Theme().TextMuted)
 		}
 	})
-	if row.Clicked() {
-		st.Selected = e.Path
-	}
-	if row.DoubleClicked() {
-		if e.Dir {
-			a.post(func() { a.sftpList(t, e.Path) })
-		} else {
-			a.sftpPickDownload(t, e)
-		}
-	}
 	row.ContextMenu(func(m *ui.Menu) {
 		if !e.Dir && m.Item("Download…").Chosen() {
 			a.post(func() { a.sftpPickDownload(t, e) })

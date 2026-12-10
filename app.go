@@ -28,7 +28,7 @@ import (
 )
 
 // Version is what the status bar and About show.
-const Version = "2.4.2"
+const Version = "2.4.3"
 
 // App is GoTerm's state. In 1.x this type was a Wails service and the frontend
 // called it over IPC; now it is an ordinary Go value that the view reads on the
@@ -821,9 +821,21 @@ func (a *App) buildTerminal(t *Tab) bool {
 		// A bar, not a block: at this font size a block cursor sits on top of
 		// the character it is next to and reads as a reversed cell.
 		Cursor: terminal.CursorBar,
+		// The session banner already says the connection closed, so the
+		// emulator does not also print "[Disconnected]".
+		NoExitMessage: true,
 		// Pastes are cleaned of terminal control sequences and a multi-line
 		// paste asks first (see paste.go).
 		OnPaste: func(d transfer.Data) bool { return a.pasteText(t, d) },
+		// A file dropped on the terminal uploads to the file panel's
+		// directory; the library's default is to paste its path.
+		OnDrop: func(paths []string) bool {
+			if t.Sess == nil {
+				return false
+			}
+			a.post(func() { a.sftpUploadPaths(t, paths) })
+			return true
+		},
 		// Ctrl+Shift+V pastes, and PageUp/PageDown scroll the history when
 		// there is one (see paste_keys.go and scroll_keys.go).
 		Keybinds: append(pasteKeybinds(), scrollKeybinds()...),
