@@ -152,6 +152,25 @@ jobs:
           path: out/goterm-*.zip*
           if-no-files-found: error
 
+      - name: Release notes
+        shell: pwsh
+        run: |
+          $tag = '${{ steps.version.outputs.tag }}'
+          $path = 'docs/RELEASE_NOTES.md'
+          $text = Get-Content $path -Raw
+          $pattern = '(?ms)^##[ \t]+' + [regex]::Escape($tag) + '[ \t]*\r?\n(.*?)(?=^##[ \t]+|\z)'
+          $m = [regex]::Match($text, $pattern)
+          if (-not $m.Success) {
+            throw "no release notes for $tag in $path; add a '## $tag' section before tagging"
+          }
+          $tail = @(
+            '',
+            '---',
+            '',
+            'Windows x64, native UI in pure Go (mygo + Ghostty''s terminal emulator). Unzip both files, then run goterm.exe. Not code-signed, so SmartScreen warns on first run. Checksums are attached.'
+          ) -join "`n"
+          ($m.Groups[1].Value.Trim() + "`n" + $tail) | Out-File -FilePath release-notes.md -Encoding utf8
+
       - name: Publish the release
         shell: pwsh
         env:
@@ -163,10 +182,10 @@ jobs:
 
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
+            gh release edit $tag --notes-file release-notes.md
             gh release upload $tag @files --clobber
           } else {
             gh release create $tag @files `
               --title "GoTerm $tag" `
-              --generate-notes `
-              --notes "Windows x64, native UI in pure Go (mygo + Ghostty's terminal emulator). Unzip both files, then run goterm.exe. Not code-signed, so SmartScreen warns on first run. Checksums are attached."
+              --notes-file release-notes.md
           }

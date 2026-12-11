@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -86,5 +87,40 @@ func TestTheSelectedTabLooksDifferentFromTheOthers(t *testing.T) {
 		if dragBG == activeBG || dragBG == hoverBG || dragBG == plainBG {
 			t.Errorf("dark=%v: the dragged tab is not distinguishable (%v)", th.Dark, dragBG)
 		}
+	}
+}
+
+// Many sessions used to overflow the strip and raise a horizontal scroll bar.
+// The chips now share the room and shrink, and the new-host button stays clear
+// of the last one.
+func TestManyTabsCompressInsteadOfScrolling(t *testing.T) {
+	app, err := NewApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	for i := 0; i < 24; i++ {
+		app.tabs = append(app.tabs, &Tab{
+			ID:     fmt.Sprintf("t%02d", i),
+			Title:  fmt.Sprintf("session-%02d", i),
+			Status: StatusConnected,
+		})
+	}
+	app.active = 0
+
+	tt := ui.NewTester(app.view, 900, 600)
+	plus, ok := tt.Find("New host")
+	if !ok {
+		t.Fatal("the new-host button is missing")
+	}
+	last, ok := tt.Find("session-23")
+	if !ok {
+		t.Fatal("the last tab is missing")
+	}
+	if last.X+last.W > plus.X {
+		t.Fatalf("the tabs ran under the button: the last ends at %.1f, the button starts at %.1f", last.X+last.W, plus.X)
+	}
+	if plus.X+plus.W > 900 {
+		t.Fatalf("the button left the window: it ends at %.1f", plus.X+plus.W)
 	}
 }

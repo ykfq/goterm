@@ -309,6 +309,16 @@ func (a *App) titleBar(c *ui.Context) {
 	if left < 120 {
 		left = 120 // the mark and the name still fit
 	}
+	// The strip gets what the left band, the two gaps, the + button and the
+	// window controls leave. Each tab takes an equal share and shrinks to it:
+	// many sessions compress the chips instead of raising a scroll bar.
+	const plusWidth = 32
+	w, _ := c.Size()
+	tabWidth := float32(0)
+	if n := len(a.tabs); n > 0 {
+		spare := w - bar.Left - bar.Right - left - 2*6 - plusWidth - float32(n-1)*3
+		tabWidth = spare / float32(n)
+	}
 	ui.Row(c).Height(height).Padding(0, bar.Right, 0, bar.Left).Gap(6).
 		Background(c.Theme().Surface).AlignItems(ui.Center).Children(func() {
 		ui.Row(c).Width(left).Padding(0, 6).Gap(4).AlignItems(ui.Center).Children(func() {
@@ -320,14 +330,17 @@ func (a *App) titleBar(c *ui.Context) {
 			}
 			ui.Text(c, "GoTerm").FontSize(11).Bold().Grow(1).DragWindow()
 		})
-		ui.ScrollHorizontal(c).Grow(1).Children(func() {
-			ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
-				for i, t := range a.tabs {
-					a.tabChip(c, i, t)
-				}
-			})
+		ui.Row(c).Grow(1).Shrink(1).ClipX().Gap(3).AlignItems(ui.Center).Children(func() {
+			for i, t := range a.tabs {
+				a.tabChip(c, i, t, tabWidth)
+			}
 		})
-		ui.Button(c, "+").Label("New host").Tooltip("New host (Ctrl+Shift+T)").OnClick(a.openNewHost)
+		// An app action beside the system's window buttons: an accent outline
+		// says "new session", not minimize, maximize or close.
+		ui.Button(c, "+").Label("New host").Tooltip("New host (Ctrl+Shift+T)").
+			Width(plusWidth).Height(26).Radius(6).Padding(0).
+			Border(1, c.Theme().Accent).Background(c.Theme().Surface).
+			TextColor(c.Theme().Accent).FontSize(15).OnClick(a.openNewHost)
 	})
 	if a.pendingMoveFrom >= 0 && a.pendingMoveTo >= 0 {
 		from, to := a.pendingMoveFrom, a.pendingMoveTo
@@ -353,8 +366,18 @@ func (a *App) mark() ui.ImageSource {
 	return src
 }
 
-func (a *App) tabChip(c *ui.Context, i int, t *Tab) {
-	chip := ui.Row(c.Key(t.ID)).Height(26).Padding(0, 8).Gap(6).Radius(6).Focusable().Label("Tab " + tabTitle(t))
+func (a *App) tabChip(c *ui.Context, i int, t *Tab, width float32) {
+	// Narrow chips drop their chrome in this order: the close button, then the
+	// status dot, then the side padding, so the title keeps what is left.
+	pad := float32(8)
+	switch {
+	case width < 30:
+		pad = 0
+	case width < 60:
+		pad = 5
+	}
+	chip := ui.Row(c.Key(t.ID)).Height(26).Padding(0, pad).Gap(6).Radius(6).Focusable().Label("Tab " + tabTitle(t))
+	chip.Shrink(1).MinWidth(0)
 	active := i == a.active
 	// The strip is the chrome colour (Surface); the tab you are looking at is
 	// painted the window's own Background, so it reads as a hole cut into the
@@ -376,18 +399,22 @@ func (a *App) tabChip(c *ui.Context, i int, t *Tab) {
 		// The dot is the tab's state. A hidden tab that produced output gets a
 		// slow blue blink on top of it: the terminal is easy to forget about
 		// when it keeps working in the background.
-		dot := ui.Box(c).Size(6, 6).Radius(3).Background(status)
-		if t.Inactive.Load() && !active {
-			level := pulseLevel(time.Now())
-			dot.Background(mixColor(status, c.Theme().Accent, level))
+		if width >= 34 {
+			dot := ui.Box(c).Size(6, 6).Radius(3).Background(status)
+			if t.Inactive.Load() && !active {
+				level := pulseLevel(time.Now())
+				dot.Background(mixColor(status, c.Theme().Accent, level))
+			}
 		}
-		title := ui.Text(c, tabTitle(t)).MaxLines(1).FontSize(12).TextColor(fg)
+		title := ui.Text(c, tabTitle(t)).MaxLines(1).Shrink(1).MinWidth(0).FontSize(12).TextColor(fg)
 		if bold {
 			title.Bold()
 		}
-		ui.Button(c, "✕").Label("Close "+tabTitle(t)).FontSize(9).BorderWidth(0).
-			Background(ui.Transparent).Padding(2, 4).Tooltip("Close tab").
-			OnClick(func() { a.post(func() { a.closeTab(indexOfTab(a.tabs, t)) }) })
+		if width >= 84 {
+			ui.Button(c, "✕").Label("Close "+tabTitle(t)).FontSize(9).BorderWidth(0).
+				Background(ui.Transparent).Padding(2, 4).Tooltip("Close tab").
+				OnClick(func() { a.post(func() { a.closeTab(indexOfTab(a.tabs, t)) }) })
+		}
 	})
 	if chip.Clicked() {
 		a.selectTab(i)
